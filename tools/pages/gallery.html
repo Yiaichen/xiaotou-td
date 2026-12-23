@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>小偷塔防 单位图鉴</title>
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box}body{margin:0;background:#17131f;color:#efe8ff;font:15px/1.5 system-ui,"PingFang SC",sans-serif}
+header{padding:20px 20px 4px;max-width:1240px;margin:auto}h1{font-size:22px;margin:0 0 4px}p{margin:0;color:#b9b0cc}
+nav{position:sticky;top:0;z-index:2;background:#17131fee;padding:12px 20px;display:flex;gap:8px;flex-wrap:wrap;max-width:1240px;margin:auto}
+button{background:#2a2338;color:#efe8ff;border:1px solid #453a5c;border-radius:8px;padding:8px 12px;font:inherit;cursor:pointer}
+button[aria-pressed=true]{background:#f0b63c;border-color:#f0b63c;color:#2a1c05}
+main{display:flex;flex-wrap:wrap;gap:12px;padding:8px 20px 40px;max-width:1240px;margin:auto}
+article{flex:0 1 calc(var(--n) * 190px);background:#221c2e;border:2px solid var(--c);border-radius:12px;overflow:hidden}
+[hidden]{display:none!important}
+.forms{display:grid;grid-template-columns:repeat(var(--n),1fr)}figure{margin:0;position:relative}figcaption{position:absolute;left:8px;top:6px;font-size:13px;color:#d9cfee}
+article canvas{display:block;width:100%;aspect-ratio:1;background:radial-gradient(circle at 50% 40%,#5b5075,#2a2338)}
+.text{padding:10px 12px 12px}h2{font-size:17px;margin:0;color:var(--c)}small{color:#b9b0cc}b{color:#ffe2a0}
+</style>
+</head>
+<body><header><h1>单位图鉴</h1><p>26 个单位的 3D 模型、每级形态和专属技能，按品质、阵营或职业筛选。</p></header><nav id="nav"></nav><main id="list"></main><script src="gallery.js"></script></body>
+</html>

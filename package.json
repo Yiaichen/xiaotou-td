@@ -1,0 +1,15 @@
+{
+  "name": "thief-td",
+  "version": "0.2.6",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "balance": "node tools/bots.mjs",
+    "build": "node tools/build.mjs",
+    "perf": "node --jitless tools/perf.mjs",
+    "sounds": "node tools/sounds.mjs",
+    "logo": "node tools/logo.mjs",
+    "serve": "python3 -m http.server 5178 --directory dist"
+  }
+}

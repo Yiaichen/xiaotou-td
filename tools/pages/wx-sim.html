@@ -1,0 +1,90 @@
+<!doctype html>
+<!-- 用假的 wx 跑微信包，并把 document、window 等全部遮掉，确认包里没有依赖网页接口。不代替微信开发者工具和真机。
+     ?gl=1 模拟只有旧版 WebGL 的手机，?menu=0 模拟拿不到胶囊按钮位置。
+     ?friends=deny 拒绝好友授权（在“设置”里改成允许），?friends=undeclared 后台没声明隐私，?friends=empty 没有好友；?sdk=3.0.0 老版本微信，主屏读不到像素。 -->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>微信包自检</title>
+<style>html,body{margin:0;background:#222;overflow:hidden}#phone{position:relative;width:375px;height:812px;margin:0 auto}
+#phone canvas{width:375px;height:812px;display:block}#phone canvas.sheet{position:absolute}#pill{position:absolute;left:278px;top:48px;width:87px;height:32px;border-radius:16px;background:#000a;pointer-events:none}
+#pad{position:absolute;left:240px;top:50px;width:28px;height:28px;border-radius:14px;background:#000a;pointer-events:none}</style>
+</head>
+<body><div id="phone"><div id="pill"></div><div id="pad"></div></div>
+<script>
+const phone = document.getElementById('phone');
+const calls = window.wxCalls = {};
+const query = new URLSearchParams(location.search);
+const touch = {};
+const sdk = query.get('sdk') || '3.10.0';
+const oldSdk = Number(sdk.split('.')[0]) < 3 || (sdk.startsWith('3.') && Number(sdk.split('.')[1]) < 6);
+const mode = query.get('friends') || 'ok';
+// 好友榜：开放数据域是另一个独立脚本，两边只有消息和一块共用画布
+let allowed = mode !== 'deny';
+const cloud = JSON.parse(sessionStorage.getItem('cloud') || '[]');
+const face = (n) => { const c = document.createElement('canvas'); c.width = c.height = 64; const g = c.getContext('2d'); g.fillStyle = `hsl(${n * 47} 60% 55%)`; g.fillRect(0, 0, 64, 64); g.fillStyle = '#fff'; g.font = '34px sans-serif'; g.fillText('友', 15, 45); return c.toDataURL(); };
+const pals = [['大鱼', 132000, 30, 'hard'], ['一个名字特别特别长的好友🐟🐟', 56200, 30, 'hard'], ['小王', 31400, 30, 'hard'], ['阿杰', 12800, 24, 'hard'], ['Lily', 7300, 15, 'easy'], ['老陈', 5100, 15, 'easy'], ['木木', 3900, 15, 'easy'], ['Tom', 2100, 13, 'easy'], ['豆包', 900, 9, 'easy'], ['新手', 0, 3, 'easy'], ['没成绩', null]]
+  .map(([nickname, score, wave, m], i) => ({ nickname, avatarUrl: face(i), openid: `o${i}`, KVDataList: score === null ? [] : [{ key: 'stolen', value: JSON.stringify({ wxgame: { score, update_time: 1 }, wave, mode: m }) }] }));
+const self = { nickname: '我自己', avatarUrl: face(20), openid: 'self' };
+const sheet = document.createElement('canvas');
+let hear = null;
+const domainWx = {
+  getSharedCanvas: () => sheet, onMessage: (f) => { hear = f; }, createImage: () => new Image(),
+  getUserCloudStorage: ({ success }) => setTimeout(() => success({ KVDataList: cloud }), 30),
+  setUserCloudStorage: ({ KVDataList, success, complete }) => setTimeout(() => { cloud.splice(0, cloud.length, ...KVDataList); sessionStorage.setItem('cloud', JSON.stringify(cloud)); success?.(); complete?.(); }, 30),
+  getFriendCloudStorage: ({ success }) => setTimeout(() => success({ data: [...(mode === 'empty' ? [] : pals), ...(cloud.length ? [{ ...self, KVDataList: cloud }] : [])] }), 200),
+  getUserInfo: ({ success }) => setTimeout(() => success({ data: [{ nickName: self.nickname, avatarUrl: self.avatarUrl, openId: 'selfOpenId' }] }), 50),
+};
+const domain = { canvas: sheet, postMessage: (m) => { (window.wxPosts ||= []).push(m); const copy = JSON.parse(JSON.stringify(m)); setTimeout(() => hear?.(copy), 0); } };
+let first = null;
+const real = {
+  createCanvas() {
+    const c = document.createElement('canvas');
+    if (!first) { first = c; phone.prepend(c); }
+    // 微信画布没有这些网页方法
+    for (const k of ['addEventListener', 'removeEventListener', 'setAttribute']) Object.defineProperty(c, k, { value: undefined, writable: true });
+    const get = c.getContext;
+    c.getContext = (type, ...rest) => {
+      if (type === 'webgl2' && query.get('gl') === '1') return null;
+      const g = get.call(c, type, ...rest);
+      if (oldSdk && c === first && g?.readPixels) g.readPixels = () => { window.wxBlocked = (window.wxBlocked || 0) + 1; }; // 老版本微信：主屏读不到像素
+      return g;
+    };
+    Object.defineProperty(c, 'style', { get() { throw new Error('微信画布没有 style'); } });
+    return c;
+  },
+  getWindowInfo: () => ({ windowWidth: 375, windowHeight: 812, pixelRatio: 2, statusBarHeight: 44, safeArea: { top: 44, bottom: 778, left: 0, right: 375 } }),
+  getMenuButtonBoundingClientRect: () => (query.get('menu') === '0' ? {} : { left: 278, top: 48, right: 365, bottom: 80, width: 87, height: 32 }),
+  getAppBaseInfo: () => ({ SDKVersion: sdk }),
+  getOpenDataContext(options) {
+    if (options?.sharedCanvasMode !== 'screenCanvas') throw new Error('要用独立画布的模式');
+    sheet.className = 'sheet';
+    phone.append(sheet);
+    return domain;
+  },
+  authorize: ({ success, fail }) => setTimeout(() => (mode === 'undeclared' ? fail({ errno: 112, errMsg: 'authorize:fail api scope is not declared in the privacy agreement' }) : allowed ? success({}) : fail({ errMsg: 'authorize:fail auth deny' })), 60),
+  openSetting: ({ complete }) => { allowed = true; setTimeout(() => complete({}), 60); },
+  getSetting: ({ success }) => success({ authSetting: { 'scope.WxFriendInteraction': allowed } }),
+  onTouchStart: (f) => { touch.start = f; }, onTouchMove: (f) => { touch.move = f; }, onTouchEnd: (f) => { touch.end = f; }, onTouchCancel() {},
+  onWindowResize() {}, onShow: (f) => { window.wxShow = f; }, onHide: (f) => { window.wxHide = f; },
+  createWebAudioContext: () => (window.wxAudio = new AudioContext()),
+  getFileSystemManager: () => ({ readFile: ({ filePath, success, fail }) => fetch(`wechat/${filePath}`).then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(r.status))).then((data) => success({ data }), fail) }),
+  onAudioInterruptionEnd: (f) => { window.wxAudioBack = f; },
+  vibrateShort() {}, getStorageSync: (k) => JSON.parse(sessionStorage.getItem(k) || '""'),
+  setStorage: ({ key, data }) => sessionStorage.setItem(key, JSON.stringify(data)),
+};
+const wxFake = new Proxy(real, { get(t, k) { calls[k] = (calls[k] || 0) + 1; return t[k]; } });
+const send = (f) => (e) => { const r = phone.getBoundingClientRect(); f && f({ changedTouches: [{ identifier: 1, clientX: e.clientX - r.left, clientY: e.clientY - r.top }] }); };
+phone.addEventListener('pointerdown', (e) => send(touch.start)(e));
+phone.addEventListener('pointermove', (e) => { if (e.buttons) send(touch.move)(e); });
+phone.addEventListener('pointerup', (e) => send(touch.end)(e));
+Promise.all(['wechat/friends/index.js', 'wechat/game.js'].map((f) => fetch(f).then((r) => (r.ok ? r.text() : '')))).then(([friends, code]) => {
+  const hidden = ['window', 'document', 'navigator', 'self', 'location', 'localStorage', 'HTMLCanvasElement', 'HTMLImageElement', 'Image', 'performance', 'AudioContext', 'webkitAudioContext', 'Audio', 'fetch',
+    'WebGLRenderingContext', 'WebGL2RenderingContext']; // 微信也没有这两个全局名字，Three.js 会用到
+  new Function('wx', 'requestAnimationFrame', ...hidden, friends)(domainWx, (f) => requestAnimationFrame(f));
+  new Function('wx', 'requestAnimationFrame', ...hidden, code)(wxFake, (f) => requestAnimationFrame(f));
+  window.wxStarted = true;
+});
+</script></body>
+</html>

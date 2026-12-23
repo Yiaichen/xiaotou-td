@@ -1,0 +1,741 @@
+// 对局规则。不依赖画面和平台：画面读 state、消费 events，操作走返回的方法。
+import { STEP, RULES, ODDS, PATH, PADS, ENEMIES, SPECIALS, TRAITS, MODES, RELICS, INTEREST_CAP } from './config.js';
+import { UNITS, UNIT_IDS, SYNERGIES, THRESHOLDS, FUSED, maxLevel, rangeAt, atLimit, isFused, saintsIn } from './units.js';
+import { ACTIVES, AURAS, PASSIVES } from './skills.js';
+
+export const MANA = 100;
+const SHOT_SPEED = 7.5;
+const TROPHY_EVERY = 40; // 战利品墙：每打倒几个怪算一次
+const RARITIES = ['white', 'blue', 'gold', 'red'];
+
+export function makeRng(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const SEGMENTS = PATH.slice(1).map(([x, z], i) => {
+  const [px, pz] = PATH[i];
+  const len = Math.hypot(x - px, z - pz);
+  return { px, pz, dx: (x - px) / len, dz: (z - pz) / len, len };
+});
+export const PATH_LENGTH = SEGMENTS.reduce((sum, s) => sum + s.len, 0);
+
+export function pointAt(d) {
+  let rest = Math.max(0, d);
+  for (const s of SEGMENTS) {
+    if (rest <= s.len) return { x: s.px + s.dx * rest, z: s.pz + s.dz * rest, dx: s.dx, dz: s.dz };
+    rest -= s.len;
+  }
+  const s = SEGMENTS[SEGMENTS.length - 1];
+  return { x: s.px + s.dx * s.len, z: s.pz + s.dz * s.len, dx: s.dx, dz: s.dz };
+}
+
+const dist2 = (a, b) => (a.x - b.x) ** 2 + (a.z - b.z) ** 2;
+const ok = (extra) => ({ ok: true, ...extra });
+const fail = (reason) => ({ ok: false, reason });
+
+// 羁绊：同名单位只算一个
+export function countSynergies(ids) {
+  const counts = {};
+  for (const id of new Set(ids)) {
+    for (const tag of [UNITS[id].faction, UNITS[id].role]) counts[tag] = (counts[tag] || 0) + 1;
+  }
+  return Object.keys(SYNERGIES).filter((tag) => counts[tag])
+    .map((tag) => ({ tag, count: counts[tag], tier: THRESHOLDS.filter((n) => counts[tag] >= n).length }))
+    .sort((a, b) => b.tier - a.tier || b.count - a.count);
+}
+
+// 一局的全部波次：[{ groups, special, trait }]。特殊怪每组打乱顺序依次出场，抽完再从全部里随机。
+// 地狱难度每波都有一个特性，8 种轮一遍再重新打乱，连着两波不会一样；特殊关出的就是带这个特性的特殊怪
+export function planWaves(mode, seed) {
+  const rng = makeRng(seed ^ 0x51f15e);
+  const shuffle = (list) => { const from = [...list]; const out = []; while (from.length) out.push(...from.splice(Math.floor(rng() * from.length), 1)); return out; };
+  const { waves, specials, traits } = MODES[mode];
+  let queue = specials.flatMap(shuffle);
+  let last = null;
+  return waves.map((groups, i) => {
+    const count = groups.filter((q) => q === 'special').length;
+    const need = traits ? 1 : count;
+    if (queue.length < need) do queue = shuffle(specials.flat()); while (traits && queue[0] === last);
+    const drawn = queue.splice(0, need);
+    const special = drawn.slice(0, count);
+    last = drawn[0];
+    let n = 0;
+    return {
+      special,
+      trait: traits ? drawn[0] : null,
+      groups: groups.map((q) => {
+        if (q !== 'special') return q;
+        const type = special[n++];
+        const { count: base, gap } = SPECIALS[type];
+        const more = 1 + Math.min(i - 2, 14) * 0.13; // 越往后越多，到第 17 波为止
+        return [type, Math.max(1, Math.round(base * more / (count > 1 ? 1.4 : 1))), gap / Math.min(1.7, more)];
+      }),
+    };
+  });
+}
+
+export function createGame(seed = 1, mode = 'easy') {
+  const rng = makeRng(seed);
+  const plan = planWaves(mode, seed);
+  const lastWave = plan.length;
+  let nextId = 1;
+  let acc = 0;
+  let dirty = true;
+  let tasks = []; // 延时执行的技能效果
+  let fusing = false; // 三个盗圣正在合成
+  let events = [];
+
+  const state = {
+    phase: 'play', // play | relic | won | lost
+    mode, // easy | hard | hell
+    plan, // 每一波出什么怪
+    time: 0,
+    gold: RULES.startGold,
+    stolen: 0,
+    kills: 0,
+    damage: {}, // 每种卡一共打了多少伤害：单位 id → 数值。同名的算在一起，卖掉也保留
+    lives: RULES.lives,
+    wave: 0, // 已经开始的波数
+    waveTimer: RULES.firstWaveDelay,
+    popCap: RULES.popStart,
+    popBought: 0,
+    hand: [], // 单位 id。卡牌不消耗，刷新才换
+    refreshes: 0, // 整局花钱刷新过几次（含第一次免费）
+    freeRefreshes: 0, // 宝箱送的免费刷新，用掉不会让价格变贵
+    towers: PADS.map(() => null),
+    synergies: [],
+    enemies: [],
+    shots: [],
+    drops: [], // 正在落下的火球、陨石
+    zones: [], // 地面持续伤害
+    spawns: [],
+    buffs: { dmg: { k: 0, t: 0 } },
+    relics: {},
+    relicOffer: null,
+    relicRerolls: 0, // 这次开宝箱还能换几批
+    relicTaken: 0,
+    coldT: 0, // 寒潮：离下次冰冻还有几秒
+    lockWave: 0, // 大铁锁：最近一次用掉是第几波
+  };
+  const emit = (type, data) => events.push({ type, ...data });
+  const relic = (id) => state.relics[id] || 0;
+  const at = (t) => ({ x: PADS[t.pad][0], z: PADS[t.pad][1] });
+  const units = () => state.towers.filter(Boolean);
+  const skillValue = (t) => { const { v } = UNITS[t.type].skill; return v[Math.min(t.level, v.length - 1)]; };
+
+  // ---- 塔卡 ----
+  // 现在各品质的出卡概率（百分比）：[白, 蓝, 金, 红]
+  function odds() {
+    const progress = Math.min(ODDS[ODDS.length - 1][0], state.wave + state.popBought * RULES.oddsPerPop);
+    const next = Math.max(1, ODDS.findIndex(([from]) => from >= progress));
+    const [a, b] = [ODDS[next - 1], ODDS[next]];
+    const k = (progress - a[0]) / (b[0] - a[0]);
+    const row = a.slice(1).map((v, i) => v + (b[i + 1] - v) * k);
+    const weights = relic('luck') ? [row[0] * 0.6, row[1], row[2] * 1.5 + 4, row[3] * 1.8 + 3] : row;
+    const sum = weights.reduce((x, y) => x + y, 0);
+    return weights.map((v) => (v / sum) * 100);
+  }
+  function drawCard(taken) {
+    const weights = odds();
+    let r = rng() * 100;
+    let rank = Math.max(0, weights.findIndex((w) => (r -= w) < 0));
+    const left = () => UNIT_IDS.filter((id) => UNITS[id].rarity === RARITIES[rank] && !taken.includes(id));
+    while (rank > 0 && !left().length) rank -= 1; // 红卡只有 5 张，一手里抽完了就往下一档抽
+    const list = left();
+    return list[Math.floor(rng() * list.length)];
+  }
+  function dealHand(hand = []) {
+    while (hand.length < RULES.handSize) hand.push(drawCard(hand));
+    state.hand = hand;
+  }
+  // 开局第一手一定有小偷，放在随机位置；其余 5 张全随机
+  dealHand([RULES.firstHand]);
+  const seat = Math.floor(rng() * RULES.handSize);
+  [state.hand[0], state.hand[seat]] = [state.hand[seat], state.hand[0]];
+
+  // ---- 属性 ----
+  function synergy(tag) {
+    const s = state.synergies.find((o) => o.tag === tag);
+    return s && s.tier ? SYNERGIES[tag].v[s.tier - 1] : 0;
+  }
+
+  function compute() {
+    dirty = false;
+    state.synergies = countSynergies(units().map((t) => t.type));
+    const auraK = 1 + synergy('support') / 100;
+    const teamAtk = 15 * relic('atk')
+      + 4 * relic('team') * state.synergies.filter((s) => s.tier).length
+      + 3 * relic('space') * state.towers.filter((t) => !t).length
+      + 3 * relic('trophy') * Math.floor(state.kills / TROPHY_EVERY);
+    for (const t of units()) {
+      const def = UNITS[t.type];
+      const best = {}; // 同名光环只取最高的一个
+      for (const o of units()) {
+        const { id } = UNITS[o.type].skill;
+        const stat = AURAS[id];
+        if (!stat || o === t || dist2(at(o), at(t)) > RULES.auraRadius ** 2) continue;
+        best[stat] = Math.max(best[stat] || 0, skillValue(o) * auraK);
+      }
+      const pct = (...list) => 1 + list.reduce((a, b) => a + (b || 0), 0) / 100;
+      const range = rangeAt(t.type, t.level) * pct(12 * relic('range'));
+      t.s = {
+        atk: def.dmg * def.power[t.level] * pct(best.atk, synergy('kingdom'), teamAtk, def.pop <= 2 ? 35 * relic('plain') : 0),
+        haste: pct(12 * relic('haste')),
+        range,
+        crit: (RULES.critChance + (best.crit || 0) + 10 * relic('crit') + (def.role === 'archer' ? synergy('archer') : 0)) / 100,
+        critDamage: RULES.critDamage + synergy('assassin') / 100,
+        splash: pct(synergy('gunner'), 20 * relic('powder')),
+        mana: pct(synergy('mage'), 30 * relic('mana')),
+        discount: Math.min(0.6, ((best.discount || 0) + 15 * relic('craft')) / 100),
+      };
+    }
+  }
+  const refreshStats = () => { if (dirty) compute(); };
+
+  // ---- 查询 ----
+  const popUsed = () => units().reduce((n, t) => n + UNITS[t.type].pop, 0);
+  const popPrice = () => (RULES.popStart + state.popBought >= MODES[mode].popMax ? null : Math.round(RULES.popStep * (state.popBought + 1) * (relic('cheapPop') ? 0.7 : 1)));
+  const paidRefresh = () => RULES.refreshStep * state.refreshes * (relic('cheapRefresh') ? 0.5 : 1); // 第一次是 0
+  const refreshPrice = () => (state.freeRefreshes ? 0 : paidRefresh());
+  const sellPrice = (pad) => (state.towers[pad] ? Math.floor(state.towers[pad].spent * (relic('refund') ? 0.9 : RULES.refund)) : 0);
+  function upgradePrice(pad) {
+    refreshStats();
+    const t = state.towers[pad];
+    if (!t || t.level >= maxLevel(t.type)) return null;
+    return Math.round(UNITS[t.type].up[t.level] * (1 - t.s.discount));
+  }
+
+  // ---- 操作 ----
+  const playing = () => state.phase === 'play';
+  function pay(amount) {
+    if (state.gold < amount) return false;
+    state.gold -= amount;
+    return true;
+  }
+
+  function levelUp(pad, price) {
+    const t = state.towers[pad];
+    t.level += 1;
+    t.spent += price;
+    dirty = true;
+    emit('upgrade', { pad, unit: t.type, level: t.level, top: t.level >= maxLevel(t.type) });
+    tryFuse();
+  }
+
+  // 三圣归一：场上有三个盗圣就合成盗神，站在打得最多的那个的位置上。中间留一点时间给画面，这时卖掉一个就不合了
+  function tryFuse() {
+    const fuse = () => {
+      const [main, ...rest] = saintsIn(state.towers).sort((a, b) => (b.dealt || 0) - (a.dealt || 0));
+      return rest.length + 1 >= FUSED.need && { main, rest: rest.slice(0, FUSED.need - 1) };
+    };
+    const found = relic('fusion') && !fusing && fuse();
+    if (!found) return;
+    fusing = true;
+    emit('fusing', { pad: found.main.pad, from: found.rest.map((t) => t.pad) });
+    later(0.8, () => {
+      fusing = false;
+      const group = fuse();
+      if (!group) return;
+      const { main, rest } = group;
+      for (const t of rest) {
+        main.spent += t.spent;
+        main.dealt = (main.dealt || 0) + (t.dealt || 0);
+        state.towers[t.pad] = null;
+      }
+      main.level = FUSED.level;
+      dirty = true;
+      refreshStats();
+      emit('fuse', { pad: main.pad, from: rest.map((t) => t.pad), unit: main.type, level: main.level });
+    });
+  }
+
+  function build(pad, slot) {
+    if (!playing()) return fail('现在不能上阵');
+    const type = state.hand[slot];
+    if (!type) return fail('没有这张卡');
+    const def = UNITS[type];
+    const old = state.towers[pad];
+    if (old && old.type === type) return upgrade(pad); // 同名卡点到自己身上就是升级，价格一样
+    if (old) return fail('这里有单位了，先卖出再放');
+    if (atLimit(state.towers, type)) return fail(`${def.name}最多上 ${def.limit} 个`);
+    if (popUsed() + def.pop > state.popCap) return fail(`人口不够，${def.name}要占 ${def.pop} 人口`);
+    if (!pay(def.cost)) return fail('金币不够');
+    state.towers[pad] = {
+      type, pad, level: 0, spent: def.cost, cooldown: 0.25, mana: 0, count: 0, stack: 0, focus: 0, s: null,
+    };
+    const before = new Map(state.synergies.map((s) => [s.tag, s.tier]));
+    compute();
+    emit('build', { pad, unit: type, rarity: def.rarity });
+    for (const s of state.synergies) if (s.tier > (before.get(s.tag) || 0)) emit('synergy', { tag: s.tag, tier: s.tier });
+    return ok({ action: 'build' });
+  }
+
+  function upgrade(pad) {
+    if (!playing()) return fail('现在不能升级');
+    if (!state.towers[pad]) return fail('先选一张卡');
+    const price = upgradePrice(pad);
+    if (price === null) return fail('已经满级');
+    if (!pay(price)) return fail('金币不够');
+    levelUp(pad, price);
+    return ok({ action: 'upgrade' });
+  }
+
+  function sell(pad) {
+    if (!playing()) return fail('现在不能卖出');
+    if (!state.towers[pad]) return fail('这里没有单位');
+    state.gold += sellPrice(pad);
+    state.towers[pad] = null;
+    dirty = true;
+    refreshStats();
+    emit('sell', { pad });
+    return ok();
+  }
+
+  function refresh() {
+    if (!playing()) return fail('现在不能刷新');
+    if (!pay(refreshPrice())) return fail('金币不够');
+    if (state.freeRefreshes && paidRefresh()) state.freeRefreshes -= 1; else state.refreshes += 1; // 开局那次本来就免费，先用它
+    dealHand();
+    emit('refresh', {});
+    return ok();
+  }
+
+  function buyPop() {
+    if (!playing()) return fail('现在不能扩充人口');
+    const price = popPrice();
+    if (price === null) return fail('人口已到上限');
+    if (!pay(price)) return fail('金币不够');
+    state.popBought += 1;
+    state.popCap += 1;
+    emit('pop', {});
+    return ok();
+  }
+
+  // 随机三个效果。不能叠加的拿过就不再出；人口买满了，招兵令也不出
+  function drawRelics(skip = []) {
+    const useful = (id) => (RELICS[id].stack || !relic(id)) && (id !== 'cheapPop' || popPrice() !== null);
+    const options = Object.keys(RELICS).filter((id) => useful(id) && !skip.includes(id));
+    return Array.from({ length: 3 }, () => options.splice(Math.floor(rng() * options.length), 1)[0]);
+  }
+  function offerRelics() {
+    state.relicOffer = drawRelics();
+    state.relicRerolls = RULES.relicRerolls;
+    state.phase = 'relic';
+    emit('relicOffer', {});
+  }
+  // 三个都不想要就换一批，换出来的和刚才的不重复
+  function rerollRelics() {
+    if (state.phase !== 'relic') return fail('现在没有宝箱');
+    if (!state.relicRerolls) return fail('这次已经换过了');
+    state.relicRerolls -= 1;
+    state.relicOffer = drawRelics(state.relicOffer);
+    emit('relicReroll', {});
+    return ok();
+  }
+  // 拿到时立刻生效的，其余的在用到的地方看 relic(id)
+  const ON_TAKE = {
+    popPlus() { state.popCap += 2; },
+    repair() { state.lives += 5; },
+    purse() { state.gold += RELICS.purse.v(state); },
+    freeRefresh() { state.freeRefreshes += 2; },
+    cold() { state.coldT = 8; }, // 第一次等怪出来得差不多了再冻
+    fusion: () => tryFuse(),
+  };
+
+  function pickRelic(index) {
+    if (state.phase !== 'relic' || !state.relicOffer[index]) return fail('现在没有宝箱');
+    const id = state.relicOffer[index];
+    state.relics[id] = relic(id) + 1;
+    state.relicTaken += 1;
+    ON_TAKE[id]?.();
+    state.relicOffer = null;
+    state.phase = 'play';
+    dirty = true;
+    emit('relic', { id, index });
+    return ok({ id });
+  }
+
+  // ---- 战斗接口（给 skills.js 用）----
+  const alive = () => state.enemies.filter((e) => !e.dead);
+  const around = (p, radius) => state.enemies.filter((e) => !e.dead && dist2(e, p) <= radius * radius);
+  const inRange = (t) => around(at(t), t.s.range);
+  const later = (delay, run) => tasks.push({ at: state.time + delay, run });
+  const chilled = (e) => e.slowT > 0 || e.freezeT > 0;
+
+  function earn(base, kind) {
+    const k = 1 + synergy('thief') / 100 + (kind === 'kill' ? 0.4 * relic('bounty') : 0);
+    const gold = Math.round(base * k);
+    state.gold += gold;
+    return gold;
+  }
+  function steal(t, e, base) {
+    const twice = rng() < 0.25 * relic('steal');
+    const gold = earn((base + relic('extraCoin')) * (twice ? 2 : 1) * (isFused(t) ? FUSED.gold : 1), 'steal');
+    state.stolen += gold;
+    emit('steal', { pad: t.pad, x: e.x, z: e.z, gold, twice });
+  }
+
+  // 记伤害：只算真正打掉的生命，打过头的不算
+  function credit(t, amount) {
+    if (!t || amount <= 0) return;
+    t.dealt = (t.dealt || 0) + amount;
+    state.damage[t.type] = (state.damage[t.type] || 0) + amount;
+  }
+
+  function slay(e, by) {
+    if (e.dead) return;
+    credit(by, e.hp); // 直接打倒的技能，剩下的生命也算它打的
+    e.dead = true;
+    e.hp = 0;
+    state.kills += 1;
+    const gold = e.gold ? earn(e.gold, 'kill') : 0;
+    emit('die', { x: e.x, z: e.z, enemy: e.type, gold });
+    if (relic('trophy') && state.kills % TROPHY_EVERY === 0) dirty = true;
+    if (relic('firecracker') && state.kills % 5 === 0) later(0.1, () => boom(e));
+    if (e.split) {
+      const [type, count, part] = e.split;
+      for (let i = 0; i < count; i++) spawn(type, e.wave, Math.max(0, e.d - 0.22 * i), part);
+      emit('split', { x: e.x, z: e.z });
+    }
+    for (const t of units()) {
+      const p = PASSIVES[UNITS[t.type].skill.id];
+      if (p?.nearbyFall && t.s && dist2(at(t), e) <= (t.s.range + 0.8) ** 2) p.nearbyFall(t);
+    }
+    if (e.poisonT > 0 && e.itch) {
+      for (const o of around(e, 1.1).slice(0, 4)) poison(o, e.poisonDps, 3, e.poisonBy, true);
+    }
+  }
+
+  // 连环爆竹：伤害看倒下的怪有多少生命，后期照样有用
+  function boom({ x, z, maxHp }) {
+    emit('blast', { x, z, radius: 1.3, look: 'fire' });
+    for (const o of around({ x, z }, 1.3)) hurt(o, maxHp * 0.3, { pure: true });
+  }
+
+  // pure：固定伤害，不吃护甲和加成；pierceArmor：无视护甲
+  function hurt(e, amount, { by, pure, pierceArmor } = {}) {
+    if (e.dead) return;
+    if (e.shield > 0 && !pure) { e.shield -= 1; emit('block', { id: e.id, x: e.x, z: e.z, left: e.shield }); return; }
+    let dmg = amount;
+    if (!pure) {
+      if (state.buffs.dmg.t > 0) dmg *= 1 + state.buffs.dmg.k;
+      if (e.markT > 0) dmg *= 1 + e.markK;
+      if (relic('frostbite') && chilled(e)) dmg *= 1.25;
+      if (e.hp < e.maxHp * 0.3) dmg *= 1 + 0.3 * relic('finisher');
+      if (e.elite) dmg *= 1 + 0.3 * relic('king');
+      if (relic('rich')) dmg *= 1 + Math.min(30, Math.floor(state.gold / 100) * 3) / 100;
+      if (by && e.elite && UNITS[by.type].role === 'warrior') dmg *= 1 + synergy('warrior') / 100;
+      if (!pierceArmor) {
+        const armor = e.armor - (e.breakT > 0 ? e.breakK : 0) - synergy('forest') - 15 * relic('pierce');
+        dmg *= 1 - Math.max(-50, Math.min(85, armor)) / 100;
+      }
+      if (by?.s && rng() < by.s.crit) { dmg *= by.s.critDamage; emit('crit', { x: e.x, z: e.z, amount: Math.round(dmg) }); }
+    }
+    credit(by, Math.min(dmg, e.hp));
+    e.hp -= dmg;
+    if (e.hp <= 0) slay(e, by);
+  }
+
+  function slow(e, k, time) {
+    if (e.steady) return;
+    const power = Math.min(0.75, k * (1 + synergy('frost') / 100)) * (e.elite ? 0.5 : 1);
+    e.slowK = e.slowT > 0 ? Math.max(e.slowK, power) : power;
+    e.slowT = Math.max(e.slowT, time);
+  }
+  // 控制结束后有短暂免疫，避免一直定住
+  function freeze(e, time) {
+    if (e.dead || e.steady || e.freezeT > 0 || e.immuneT > 0) return;
+    e.freezeT = time * (1 + synergy('frost') / 100) * (e.elite ? 0.35 : 1);
+  }
+  function push(e, distance) {
+    if (e.steady || e.pushT > 0) return;
+    e.d = Math.max(0, e.d - distance * (e.elite ? 0.3 : 1));
+    e.pushT = 1;
+  }
+  function poison(e, dps, time, by, itch) {
+    if (e.dead) return;
+    e.poisonDps = e.poisonT > 0 ? Math.max(e.poisonDps, dps) : dps;
+    e.poisonT = time; e.poisonBy = by; e.itch = itch;
+  }
+  function burn(e, dps, time, by) {
+    if (e.dead) return;
+    e.burnDps = e.burnT > 0 ? Math.max(e.burnDps, dps) : dps;
+    e.burnT = time; e.burnBy = by;
+  }
+  function breakArmor(e, k, time) { e.breakK = e.breakT > 0 ? Math.max(e.breakK, k) : k; e.breakT = time; }
+
+  // 一次普通命中：算倍数、触发被动和羁绊
+  function strike(t, e, power = 1, skill = false) {
+    if (e.dead) return;
+    if (e.dodge && !skill && e.freezeT <= 0 && rng() * 100 < e.dodge) { emit('dodge', { id: e.id, x: e.x, z: e.z }); return; }
+    const p = PASSIVES[UNITS[t.type].skill.id];
+    const v = skillValue(t);
+    const dmg = t.s.atk * power * (p?.power && !skill ? p.power(api, t, e, v) : 1) + (p?.extra && !skill ? p.extra(api, t) : 0);
+    if (p?.hit && !skill) p.hit(api, t, e, v, dmg);
+    const flame = synergy('flame');
+    if (flame) burn(e, dmg * flame / 100, 2, t);
+    hurt(e, dmg, { by: t });
+    const storm = synergy('storm');
+    if (storm && !skill && rng() < storm / 100) chainLightning(t, e, 3, 0.8, true);
+  }
+
+  function blast(t, p, radius, dmg, look) {
+    emit('blast', { pad: t.pad, x: p.x, z: p.z, radius, look });
+    for (const e of around(p, radius)) hurt(e, dmg, { by: t });
+  }
+
+  function chainLightning(t, first, jumps, power, fromEnemy) {
+    const hits = [first];
+    while (hits.length < jumps) {
+      const last = hits[hits.length - 1];
+      const next = around(last, 1.8).filter((e) => !hits.includes(e)).sort((a, b) => dist2(a, last) - dist2(b, last))[0];
+      if (!next) break;
+      hits.push(next);
+    }
+    emit('chain', { pad: fromEnemy ? undefined : t.pad, points: hits.map((e) => ({ x: e.x, z: e.z })) });
+    hits.forEach((e, i) => {
+      if (fromEnemy) hurt(e, t.s.atk * power, { by: t });
+      else strike(t, e, power * 0.85 ** i);
+    });
+  }
+
+  // side：同一次攻击里多出来的那几发，画面上不再重复放出手特效
+  // echo：对同一个怪连发的后几枚，画面上用轻一点的拖尾和命中
+  function launch(t, target, { power = 1, skill, side, echo, delay = 0 } = {}) {
+    const def = UNITS[t.type];
+    const { shot } = def;
+    const flight = shot === 'slash' ? 0 : Math.sqrt(dist2(at(t), target)) / SHOT_SPEED * (def.splash ? 1.4 : 1);
+    const go = () => {
+      emit('fire', { pad: t.pad, unit: t.type, look: shot, top: api.maxed(t), side, x: target.x, z: target.z });
+      const s = { id: nextId++, pad: t.pad, by: t, look: shot, target, t: 0, flight, power, skill, echo };
+      if (flight) state.shots.push(s); else impact(s);
+    };
+    if (delay) later(delay, go); else go();
+  }
+
+  function impact({ by: t, target, power, skill, look, echo }) {
+    const def = UNITS[t.type];
+    const p = { x: target.x, z: target.z };
+    if (def.splash) {
+      const radius = def.splash * t.s.splash;
+      emit('blast', { pad: t.pad, ...p, radius, look });
+      for (const e of around(p, radius)) strike(t, e, power, skill);
+    } else if (!target.dead) {
+      emit('hit', { pad: t.pad, ...p, look, echo });
+      strike(t, target, power, skill);
+    }
+    PASSIVES[def.skill.id]?.land?.(api, t, p, skillValue(t));
+  }
+
+  const api = {
+    rng, emit, at, alive, around, inRange, later, steal, slay, hurt, slow, freeze, push, poison, burn, breakArmor,
+    strike, blast, chainLightning, launch,
+    maxed: (t) => t.level >= maxLevel(t.type),
+    gold: () => state.gold,
+    buff(kind, k, time) { state.buffs[kind] = { k, t: time }; },
+    zone(z) { state.zones.push({ id: nextId++, t: 0, ...z }); },
+    drop(d) { state.drops.push({ id: nextId++, t: 0, ...d }); },
+    // 射程内怪最密集的位置
+    crowd(t, radius) {
+      let best = null;
+      for (const e of inRange(t)) {
+        const n = around(e, radius).length + (e.elite ? 2 : 0);
+        if (!best || n > best.n) best = { x: e.x, z: e.z, n };
+      }
+      return best && { x: best.x, z: best.z };
+    },
+    inLine(t, target, length, width) {
+      const o = at(t);
+      const len = Math.sqrt(dist2(o, target)) || 1;
+      const dx = (target.x - o.x) / len;
+      const dz = (target.z - o.z) / len;
+      const enemies = alive().filter((e) => {
+        const along = (e.x - o.x) * dx + (e.z - o.z) * dz;
+        return along >= 0 && along <= length && Math.abs((e.x - o.x) * dz - (e.z - o.z) * dx) <= width;
+      });
+      return { x: o.x + dx * length, z: o.z + dz * length, enemies };
+    },
+  };
+
+  // ---- 每帧 ----
+  function stepTowers() {
+    const busy = state.enemies.length > 0;
+    for (const t of units()) {
+      const def = UNITS[t.type];
+      const { skill } = def;
+      const p = PASSIVES[skill.id];
+      const v = skillValue(t);
+      p?.tick?.(api, t, v, STEP);
+      if (skill.active && busy) {
+        t.mana = Math.min(MANA, t.mana + (MANA / skill.cd) * t.s.mana * STEP);
+        if (t.mana >= MANA && ACTIVES[skill.id](api, t, v) !== false) {
+          t.mana = 0;
+          emit('cast', { pad: t.pad, unit: t.type, name: skill.name });
+        }
+      }
+      t.cooldown -= STEP * (t.s.haste + (p?.haste ? p.haste(t, v) : 0));
+      if (t.cooldown > 0) continue;
+      const target = inRange(t).sort((a, b) => b.d - a.d)[0]; // 打走得最远的怪
+      if (!target) { t.cooldown = 0; continue; }
+      t.cooldown += 1 / def.rate;
+      t.count += 1;
+      if (p?.attack?.(api, t, target, v) === true) emit('fire', { pad: t.pad, unit: t.type, look: 'none', x: target.x, z: target.z });
+      else launch(t, target);
+      if (relic('combo') && rng() < 0.15 * relic('combo')) t.cooldown = Math.min(t.cooldown, 0.12); // 连击：马上再打一次
+    }
+  }
+
+  function stepEffects() {
+    const due = tasks.filter((k) => k.at <= state.time);
+    tasks = tasks.filter((k) => k.at > state.time);
+    for (const k of due) k.run();
+    for (const s of state.shots) { s.t += STEP; if (s.t >= s.flight) { s.done = true; impact(s); } }
+    state.shots = state.shots.filter((s) => !s.done);
+    for (const d of state.drops) { d.t += STEP; if (d.t >= d.delay) { d.done = true; blast(d.by, d, d.radius, d.dmg, d.look); } }
+    state.drops = state.drops.filter((d) => !d.done);
+    for (const z of state.zones) {
+      z.t += STEP;
+      for (const e of around(z, z.r)) {
+        if (z.armor) breakArmor(e, z.armor, 0.3);
+        dot(e, z.dps, z.by);
+      }
+    }
+    state.zones = state.zones.filter((z) => z.t < z.time);
+    for (const b of Object.values(state.buffs)) b.t = Math.max(0, b.t - STEP);
+    if (relic('cold')) {
+      state.coldT -= STEP;
+      const list = state.coldT <= 0 ? alive() : [];
+      if (list.length) {
+        state.coldT = 20;
+        for (const e of list) freeze(e, 1.5);
+        emit('cold', { points: list.map((e) => ({ x: e.x, z: e.z })) });
+      }
+    }
+  }
+
+  function dot(e, dps, by) {
+    if (e.dead) return;
+    const dmg = dps * STEP * (relic('venom') ? 1.5 : 1);
+    credit(by, Math.min(dmg, e.hp));
+    e.hp -= dmg;
+    if (e.hp <= 0) slay(e, by);
+  }
+
+  function stepEnemies() {
+    for (const e of state.enemies) {
+      if (e.dead) continue;
+      for (const key of ['slowT', 'markT', 'breakT', 'pushT', 'immuneT']) if (e[key] > 0) e[key] -= STEP;
+      if (e.poisonT > 0) { e.poisonT -= STEP; dot(e, e.poisonDps, e.poisonBy); }
+      if (e.burnT > 0) { e.burnT -= STEP; dot(e, e.burnDps, e.burnBy); }
+      if (e.dead) continue;
+      if (e.regen && e.burnT <= 0 && e.poisonT <= 0) e.hp = Math.min(e.maxHp, e.hp + e.maxHp * e.regen / 100 * STEP);
+      if (e.freezeT > 0) {
+        e.freezeT -= STEP;
+        if (e.freezeT <= 0) e.immuneT = 1.2;
+        continue;
+      }
+      e.d += e.speed * (e.slowT > 0 ? 1 - e.slowK : 1) * (relic('mud') ? 0.9 : 1) * STEP;
+      Object.assign(e, pointAt(e.d));
+      if (e.d >= PATH_LENGTH) {
+        e.dead = true;
+        if (relic('lock') && !e.elite && state.lockWave !== state.wave) { state.lockWave = state.wave; emit('guard', { x: e.x, z: e.z }); continue; }
+        state.lives = Math.max(0, state.lives - e.leak);
+        emit('leak', { enemy: e.type });
+      }
+    }
+    state.enemies = state.enemies.filter((e) => !e.dead);
+  }
+
+  function hpScale(wave) {
+    let k = 1;
+    let from = 1;
+    for (const [to, rate] of MODES[mode].hp) { k *= rate ** Math.max(0, Math.min(to, wave) - from); from = to; }
+    return k;
+  }
+  const goldScale = (wave) => 1 + RULES.goldGrowth * (Math.min(wave, RULES.goldGrowthUntil) - 1);
+  // part：分裂出来的小怪有几成生命。小怪不再带特性，也不再分裂
+  function spawn(type, wave, d = 0, part = 0) {
+    const def = ENEMIES[type];
+    const small = part > 0 && part < 1; // 和原来同一种，只是缩小了
+    const elite = !!def.elite && !small;
+    const trait = part || SPECIALS[type] ? null : plan[wave - 1]?.trait || null;
+    const more = trait ? { ...TRAITS[trait], ...(elite && TRAITS[trait].elite) } : {};
+    const hp = def.hp * hpScale(wave) * (more.hp || 1) * (part || 1);
+    const shield = def.shield || more.shield || 0;
+    state.enemies.push({
+      id: nextId++, type, trait, small, hp, maxHp: hp, elite, wave, d, dead: false,
+      speed: def.speed * (more.speed || 1), armor: more.armor ? Math.max(def.armor, Math.min(75, def.armor + more.armor)) : def.armor,
+      gold: Math.round(def.gold * goldScale(wave) * (small ? 0.2 : 1)), leak: small ? 1 : def.leak,
+      dodge: def.dodge || more.dodge || 0, shield, shieldMax: shield, regen: def.regen || more.regen || 0, steady: !!(def.steady || more.steady),
+      split: def.split ? [...def.split, 1] : more.split ? [type, ...more.split] : null,
+      slowT: 0, slowK: 0, freezeT: 0, immuneT: 0, markT: 0, markK: 0, breakT: 0, breakK: 0,
+      pushT: 0, poisonT: 0, poisonDps: 0, burnT: 0, burnDps: 0, ...pointAt(d),
+    });
+    if (elite) emit('boss', { enemy: type });
+  }
+
+  function startWave() {
+    state.wave += 1;
+    state.waveTimer = RULES.waveInterval;
+    if (relic('interest')) state.gold += Math.min(INTEREST_CAP, Math.floor(state.gold * 0.1));
+    state.lives += relic('mason');
+    for (const t of units()) {
+      PASSIVES[UNITS[t.type].skill.id]?.wave?.(t);
+      if (relic('charge') && UNITS[t.type].skill.active) t.mana = MANA;
+    }
+    let delay = 0;
+    for (const [type, count, gap] of plan[state.wave - 1].groups) {
+      for (let i = 0; i < count; i++) { state.spawns.push({ type, wave: state.wave, at: delay }); delay += gap; }
+    }
+    emit('wave', { wave: state.wave, special: plan[state.wave - 1].special });
+  }
+
+  function stepWaves() {
+    for (const s of state.spawns) s.at -= STEP;
+    state.spawns.sort((a, b) => a.at - b.at);
+    while (state.spawns.length && state.spawns[0].at <= 0) {
+      const s = state.spawns.shift();
+      spawn(s.type, s.wave);
+    }
+    if (state.wave >= lastWave) return;
+    state.waveTimer -= STEP;
+    if (state.waveTimer > 0) return;
+    const due = Math.floor(state.wave / RULES.specialEvery);
+    if (due > state.relicTaken) offerRelics();
+    else startWave();
+  }
+
+  function step() {
+    state.time += STEP;
+    refreshStats();
+    stepWaves();
+    if (!playing()) return;
+    stepTowers();
+    stepEffects();
+    stepEnemies();
+    if (state.lives <= 0) { state.phase = 'lost'; emit('end', { won: false }); }
+    else if (state.wave >= lastWave && !state.spawns.length && !state.enemies.length) {
+      state.phase = 'won';
+      emit('end', { won: true });
+    }
+  }
+
+  function update(dt) {
+    if (!playing()) return;
+    acc += Math.min(dt, 0.25);
+    while (acc >= STEP && playing()) { acc -= STEP; step(); }
+  }
+
+  return {
+    state, update, build, upgrade, sell, refresh, buyPop, pickRelic, rerollRelics,
+    popUsed, popPrice, refreshPrice, odds, upgradePrice, sellPrice,
+    takeEvents() { const out = events; events = []; return out; },
+  };
+}

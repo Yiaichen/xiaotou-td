@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>小偷塔防 音效试听</title>
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box}body{margin:0;background:#17131f;color:#efe8ff;font:15px/1.5 system-ui,"PingFang SC",sans-serif}
+header,main{max-width:1100px;margin:auto;padding:20px 20px 0}main{padding-bottom:40px}h1{font-size:22px;margin:0 0 4px}p{margin:0;color:#b9b0cc}
+h2{font-size:17px;margin:20px 0 8px;color:#ffdf8a}small{color:#b9b0cc;font-weight:400}
+section div{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:8px}
+button{text-align:left;background:#2a2338;color:#efe8ff;border:1px solid #453a5c;border-radius:8px;padding:9px 12px;font:inherit;cursor:pointer;min-height:44px}
+button small{display:block;font-size:12px}button:hover{border-color:#f0b63c}
+.playing{background:#f0b63c;color:#2a1c05}.playing small{color:#2a1c05}
+.on{animation:on .5s}@keyframes on{from{background:#f0b63c;color:#2a1c05}}
+</style>
+</head>
+<body><header><h1>音效试听</h1><p>音效共 <span id="count"></span> 个，点一下播放，音量和游戏里一样。觉得哪个不合适，告诉我名字就行。</p></header><main id="list"><section><h2>背景音乐</h2><div><button id="music">播放 / 停止<small>64 秒循环，可以边放边点音效</small></button></div></section></main><script src="sounds.js"></script></body>
+</html>

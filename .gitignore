@@ -1,0 +1,17 @@
+# 打包产物，npm run build 会重新生成
+dist/
+node_modules/
+*.zip
+
+# 密钥和个人配置，不能进仓库
+*.key
+*.pem
+*.p12
+.env*
+project.private.config.json
+.claude/settings.local.json
+
+# 备案截图
+备案截图*/
+
+.DS_Store

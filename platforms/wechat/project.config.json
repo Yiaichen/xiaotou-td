@@ -1,0 +1,13 @@
+{
+  "description": "小偷塔防",
+  "compileType": "game",
+  "appid": "wxe164f3ca02d58b71",
+  "projectname": "小偷塔防",
+  "setting": {
+    "urlCheck": true,
+    "es6": true,
+    "enhance": true,
+    "minified": true,
+    "postcss": false
+  }
+}
