@@ -1,14 +1,15 @@
 // 自动玩家：用几种打法批量跑局，看数值是否平衡。
 //   node tools/bots.mjs [局数] [难度] [地图]   各打法的通关率，难度 easy、hard 或 hell（无尽模式），地图见 maps.js
-//   node tools/bots.mjs units [局数]    每个单位单独的强度
+//   node tools/bots.mjs units           每个单位单独的强度
+//   node tools/bots.mjs hidden          每张隐藏卡和融合它的两张满级红卡比，打倒 0 / 50 / 150 / 300 个怪以后各有多强
 import { pathToFileURL } from 'node:url';
 import { createGame, countSynergies } from '../src/core/game.js';
 import { ENEMIES, MODES, RULES, lastWaveOf } from '../src/core/config.js';
 import { FIRST_MAP, MAPS } from '../src/core/maps.js';
-import { UNITS, UNIT_IDS } from '../src/core/units.js';
+import { UNITS, UNIT_IDS, HIDDEN_IDS, partnersOf } from '../src/core/units.js';
 
 const padsOf = (g) => MAPS[g.state.map].best; // 好位置在前
-const WORTH = { white: 1, blue: 2.4, gold: 4.1, red: 7.8 }; // 各品质 1 级的大致战力
+const WORTH = { white: 1, blue: 2.4, gold: 4.1, red: 7.8, hidden: 75 }; // 各品质 1 级的大致战力
 export const TUNE = { synergy: 0.05, thieves: 3, refresh: 1.04, save: 1.12, ahead: 3, patience: 0.75 };
 const towers = (g) => g.state.towers.filter(Boolean);
 const tierSum = (ids) => countSynergies(ids).reduce((n, s) => n + s.tier + s.count * 0.1, 0);
@@ -17,6 +18,14 @@ const tierSum = (ids) => countSynergies(ids).reduce((n, s) => n + s.tier + s.cou
 function place(g, pad, slot) {
   if (g.state.towers[pad]) g.sell(pad);
   return g.build(pad, slot);
+}
+
+// 凑得出隐藏卡就融合，留在靠前的好位置上
+function fuseAny(g) {
+  for (const pad of padsOf(g)) {
+    const [other] = partnersOf(g.state.towers, pad);
+    if (other !== undefined) g.fuse(pad, other);
+  }
 }
 
 // 再买 need 个人口一共要多少钱
@@ -274,7 +283,7 @@ export function spam(id) {
 }
 
 const MOST = 400; // 无尽模式最多看到第几波，还没输就算卡住
-export function playGame(botName, seed, mode = 'easy', map = FIRST_MAP) {
+export function playGame(botName, seed, mode = 'easy', map = FIRST_MAP, fusing = true) {
   const bot = BOTS[botName] || spam(botName);
   const g = createGame(seed, mode, map);
   let r = seed * 7919 + 1;
@@ -284,6 +293,7 @@ export function playGame(botName, seed, mode = 'easy', map = FIRST_MAP) {
     if (g.state.phase === 'relic') g.pickRelic(Math.floor(rnd() * 3));
     bot(g, rnd);
     bot(g, rnd);
+    if (fusing) fuseAny(g);
     for (let i = 0; i < 2; i++) g.update(0.25);
     g.takeEvents();
   }
@@ -301,10 +311,15 @@ export function survey(botName, games, { from = 1, mode = 'easy', map = FIRST_MA
 
 // 单位强度：中间放一个被测单位，旁边放固定队友，看前 9 波打出的伤害。
 // 怪加厚血，避免打光以后看不出差距。
-export function benchUnit(id, level = 1) {
+// 隐藏卡先摆好那两张红卡再融合，kills 是当作已经打倒了几个；pair：不融合，量那两张加起来
+export function benchUnit(id, level = 1, { kills = 0, pair = false, seed = 5 } = {}) {
   const { hp } = MODES.easy;
+  const { parents } = UNITS[id];
+  const map = MAPS[FIRST_MAP];
+  const usual = map.hp;
   MODES.easy.hp = [[15, 1.5]];
-  const g = createGame(5);
+  if (parents) map.hp = usual * 200; // 隐藏卡太强，怪要再厚很多才打不光
+  const g = createGame(seed);
   const put = (pad, type, lv) => {
     g.state.gold = 1e6; g.state.popCap = 99; g.state.hand[0] = type; g.build(pad, 0);
     for (let i = 0; i < lv; i++) g.upgrade(pad);
@@ -313,13 +328,16 @@ export function benchUnit(id, level = 1) {
   const [mid] = best;
   const far = (p) => Math.hypot(pads[p][0] - pads[mid][0], pads[p][1] - pads[mid][1]);
   const beside = [...best].sort((a, b) => far(a) - far(b)).slice(1, 3);
-  put(mid, id, level);
+  const near = parents && best.filter((p) => p !== mid && !beside.includes(p)).sort((a, b) => far(a) - far(b))[0];
+  if (parents) { put(mid, parents[0], 2); put(near, parents[1], 2); } else put(mid, id, level);
+  if (parents && !pair) { g.fuse(mid, near); g.update(0.25); for (let i = 0; i < 4; i++) g.update(0.25); g.state.towers[mid].kills = kills; }
   for (const p of beside) put(p, 'archer', 1);
   g.state.lives = 1e6;
   g.state.gold = 0;
   for (let i = 0; i < 1000 && g.state.wave < 9; i++) { if (g.state.phase === 'relic') { g.state.relicOffer[0] = 'repair'; g.pickRelic(0); } g.update(0.25); g.takeEvents(); }
   MODES.easy.hp = hp;
-  const [me, a, b] = [mid, ...beside].map((p) => g.state.towers[p].dealt || 0);
+  map.hp = usual;
+  const [me, a, b] = [mid, ...beside].map((p) => (g.state.towers[p].dealt || 0) + (pair && p === mid ? g.state.towers[near].dealt || 0 : 0));
   return { own: me, team: me + a + b, gold: g.state.stolen };
 }
 
@@ -330,6 +348,14 @@ if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
       const list = rows.filter((r) => r.u.rarity === rarity).sort((a, b) => b.team - a.team);
       console.log(`\n${rarity}（全队伤害 / 自己伤害）`);
       for (const r of list) console.log(`  ${r.u.name.padEnd(5, '　')} ${String(Math.round(r.team)).padStart(6)} ${String(Math.round(r.own)).padStart(6)}  ${r.u.skill.name}${r.gold ? `  偷 ${r.gold}` : ''}`);
+    }
+  } else if (process.argv[2] === 'hidden') {
+    console.log('自己伤害：两张满级红卡加起来 → 融合后，打倒 0 / 50 / 150 / 300 个怪');
+    for (const id of HIDDEN_IDS) {
+      const own = (how) => [5, 6, 7, 8].reduce((n, seed) => n + benchUnit(id, 0, { ...how, seed }).own / 4, 0);
+      const both = own({ pair: true });
+      const alone = [0, 50, 150, 300].map((kills) => own({ kills }) / both);
+      console.log(`  ${UNITS[id].name.padEnd(5, '　')} ${String(Math.round(both)).padStart(7)} → ${alone.map((k) => `${k.toFixed(2)} 倍`).join('  ')}`);
     }
   } else {
     const games = Number(process.argv[2]) || 100;

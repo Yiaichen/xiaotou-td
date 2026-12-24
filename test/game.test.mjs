@@ -958,7 +958,8 @@ test('每升一级射程多 10%：按 1 级射程算，和“鹰眼”叠乘，�
 
 test('蓝卡 100、金卡 300、红卡 500，每次升级和上阵同价；白卡价格不变', () => {
   const price = { white: [40, 60, 130], blue: [100, 100, 100], gold: [300, 300, 300], red: [500, 500, 500] };
-  for (const [id, u] of Object.entries(UNITS)) {
+  for (const id of UNIT_IDS) {
+    const u = UNITS[id];
     if (id === 'thief') { assert.deepEqual([u.cost, ...u.up], [40, 45, 85, 150, 240]); continue; }
     const g = createGame(1);
     Object.assign(g.state, { gold: 1e4, popCap: 99 });

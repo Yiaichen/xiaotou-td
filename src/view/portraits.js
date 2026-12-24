@@ -30,7 +30,7 @@ export function geometryFor(key) {
 export const buildAhead = (key, until) => !!ready[key] || advance(key, until);
 
 // 卡面镜头取到多高。法杖比人高一大截的，按人的头顶来取，不然人会显得很小
-const CLOSE_TOP = { 'stormcaller:0': 1.22, 'meteor:0': 1.36, 'sunkeeper:0': 1.42, 'lightning:0': 1.44, 'fox:0': 1.5, 'forestlord:2': 1.95 };
+const CLOSE_TOP = { 'stormcaller:0': 1.22, 'meteor:0': 1.36, 'sunkeeper:0': 1.42, 'lightning:0': 1.44, 'fox:0': 1.5, 'forestlord:2': 1.95, 'beastlord:0': 1.78, 'grovedragon:0': 1.86, 'starmage:0': 1.72, 'thunderstag:0': 1.98, 'stormdragon:0': 1.7, 'lavatree:0': 1.76 };
 
 export function createStudio(main) {
   let renderer = main;
@@ -97,4 +97,4 @@ export function createStudio(main) {
 }
 // 场上的大小：品质越高越大，升级再长一截
 // 合成出来的终极形态比谁都大
-export const unitScale = (id, level = 0) => RARITY_SCALE[UNITS[id].rarity] * (level > maxLevel(id) ? 1.22 : 0.83 + 0.15 * (level / maxLevel(id)));
+export const unitScale = (id, level = 0) => RARITY_SCALE[UNITS[id].rarity] * (level > maxLevel(id) ? 1.12 + 0.1 * (level - maxLevel(id)) : 0.83 + 0.15 * (level >= maxLevel(id) ? 1 : level / maxLevel(id)));

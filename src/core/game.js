@@ -1,11 +1,15 @@
 // 对局规则。不依赖画面和平台：画面读 state、消费 events，操作走返回的方法。
 import { STEP, RULES, ODDS, ENEMIES, SPECIALS, TRAITS, MODES, RELICS, INTEREST_CAP, lastWaveOf, waveBeyond } from './config.js';
 import { FIRST_MAP, MAPS, pointAt } from './maps.js';
-import { UNITS, UNIT_IDS, SYNERGIES, THRESHOLDS, FUSED, maxLevel, rangeAt, atLimit, isFused, saintsIn } from './units.js';
+import { UNITS, UNIT_IDS, SYNERGIES, THRESHOLDS, FUSED, GROW, HONOR, fusedOf, grown, maxLevel, rangeAt, atLimit, isHonor, isHidden, isRipe, fusionOf, partnersOf, saintsIn } from './units.js';
 import { ACTIVES, AURAS, PASSIVES } from './skills.js';
 
 export const MANA = 100;
+const SAVE = 1; // 存档格式的版本。改了存档里的内容就加 1，旧存档不再接着打，只把成绩记下来
 const SHOT_SPEED = 7.5;
+const MELEE = ['slash', 'lance', 'claw']; // 不飞弹体，出手就打中
+const MERGE = 0.8; // 融合时先飞过去再合成，要几秒
+const HERD = { speed: 9, reach: 0.55, push: 1 }; // 兽群：每秒跑多远、多近算撞上、撞退多远
 const HOP = 0.4; // 移动时跳过去要几秒，落地才出手
 const AHEAD = 6; // 无尽模式总是提前排好几波，界面要预告
 const TROPHY_EVERY = 40; // 战利品墙：每打倒几个怪算一次
@@ -13,24 +17,27 @@ const RARITIES = ['white', 'blue', 'gold', 'red'];
 
 export function makeRng(seed) {
   let a = seed >>> 0;
-  return () => {
+  const next = () => {
     a = (a + 0x6d2b79f5) >>> 0;
     let t = a;
     t = Math.imul(t ^ (t >>> 15), t | 1);
     t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
+  next.at = () => a; // 抽到哪了，存档要用
+  next.jump = (to) => { a = to >>> 0; };
+  return next;
 }
 
 const dist2 = (a, b) => (a.x - b.x) ** 2 + (a.z - b.z) ** 2;
 const ok = (extra) => ({ ok: true, ...extra });
 const fail = (reason, more) => ({ ok: false, reason, ...more }); // more：need 缺 gold 还是 pop，lack 缺多少，界面靠它指给玩家看
 
-// 羁绊：同名单位只算一个
+// 羁绊：同名单位只算一个。隐藏卡顶替融合进去的两个，两边的阵营和职业都算
 export function countSynergies(ids) {
   const counts = {};
   for (const id of new Set(ids)) {
-    for (const tag of [UNITS[id].faction, UNITS[id].role]) counts[tag] = (counts[tag] || 0) + 1;
+    for (const tag of [...UNITS[id].factions, ...UNITS[id].roles]) counts[tag] = (counts[tag] || 0) + 1;
   }
   return Object.keys(SYNERGIES).filter((tag) => counts[tag])
     .map((tag) => ({ tag, count: counts[tag], tier: THRESHOLDS.filter((n) => counts[tag] >= n).length }))
@@ -77,7 +84,23 @@ export function planWaves(mode, seed, waves = MODES[mode].waves.length) {
   return plan;
 }
 
-export function createGame(seed = 1, mode = 'easy', mapId = FIRST_MAP) {
+// 存档里的东西现在还认不认得：以后改了单位、怪物、地图，旧存档可能对不上
+function fits({ v, mode, map, state: s }) {
+  const known = (table, ids) => ids.every((id) => Object.hasOwn(table, id));
+  return v === SAVE && known(MODES, [mode]) && known(MAPS, [map]) && ['play', 'relic'].includes(s.phase)
+    && [s.gold, s.stolen, s.kills, s.lives, s.wave, s.waveTimer, s.time, s.popCap].every(Number.isFinite) && s.lives > 0
+    && s.towers.length === MAPS[map].pads.length && s.towers.every((t, pad) => !t || (known(UNITS, [t.type]) && t.pad === pad && t.level < UNITS[t.type].power.length))
+    && known(UNITS, s.hand) && s.hand.length === RULES.handSize && known(ENEMIES, [...s.enemies, ...s.spawns].map((e) => e.type)) && known(RELICS, [...Object.keys(s.relics), ...(s.relicOffer || [])]);
+}
+// 把 save() 存下的文字变回能接着打的一局，读不出来就是 null
+export function loadGame(text) {
+  try {
+    const saved = JSON.parse(text);
+    return fits(saved) ? createGame(saved.seed, saved.mode, saved.map, saved) : null;
+  } catch { return null; }
+}
+
+export function createGame(seed = 1, mode = 'easy', mapId = FIRST_MAP, saved = null) {
   const map = MAPS[mapId];
   const rng = makeRng(seed);
   const { plan, reach } = createPlan(mode, seed);
@@ -116,6 +139,7 @@ export function createGame(seed = 1, mode = 'easy', mapId = FIRST_MAP) {
     shots: [],
     drops: [], // 正在落下的火球、陨石
     zones: [], // 地面持续伤害
+    herds: [], // 正从宝库往传送门跑的兽群
     spawns: [],
     buffs: { dmg: { k: 0, t: 0 } },
     relics: {},
@@ -131,7 +155,9 @@ export function createGame(seed = 1, mode = 'easy', mapId = FIRST_MAP) {
   const togo = (e) => map.tracks[e.route].length - e.d; // 离宝库还有多远
   const nearest = (a, b) => togo(a) - togo(b);
   const units = () => state.towers.filter(Boolean);
-  const skillValue = (t) => { const { v } = UNITS[t.type].skill; return v[Math.min(t.level, v.length - 1)]; };
+  const valueOf = (t, skill) => (skill ? skill.v[Math.min(t.level, skill.v.length - 1)] : 0);
+  const talentOf = (t) => PASSIVES[UNITS[t.type].passive?.id]; // 被动技能的实现
+  const talentValue = (t) => valueOf(t, UNITS[t.type].passive);
 
   // ---- 塔卡 ----
   // 现在各品质的出卡概率（百分比）：[白, 蓝, 金, 红]
@@ -173,7 +199,7 @@ export function createGame(seed = 1, mode = 'easy', mapId = FIRST_MAP) {
     dirty = false;
     state.synergies = countSynergies(units().map((t) => t.type));
     const auraK = 1 + synergy('support') / 100;
-    const teamAtk = 15 * relic('atk')
+    const teamAtk = 15 * relic('atk') + (state.towers.some(isHonor) ? HONOR.team : 0)
       + 4 * relic('team') * state.synergies.filter((s) => s.tier).length
       + 3 * relic('space') * Math.floor(state.towers.filter((t) => !t).length / 2)
       + 3 * relic('trophy') * Math.floor(state.kills / TROPHY_EVERY);
@@ -181,18 +207,17 @@ export function createGame(seed = 1, mode = 'easy', mapId = FIRST_MAP) {
       const def = UNITS[t.type];
       const best = {}; // 同名光环只取最高的一个
       for (const o of units()) {
-        const { id } = UNITS[o.type].skill;
-        const stat = AURAS[id];
+        const stat = AURAS[UNITS[o.type].passive?.id];
         if (!stat || o === t || dist2(at(o), at(t)) > RULES.auraRadius ** 2) continue;
-        best[stat] = Math.max(best[stat] || 0, skillValue(o) * auraK);
+        best[stat] = Math.max(best[stat] || 0, talentValue(o) * auraK);
       }
       const pct = (...list) => 1 + list.reduce((a, b) => a + (b || 0), 0) / 100;
       const range = rangeAt(t.type, t.level) * pct(12 * relic('range'));
       t.s = {
         atk: def.dmg * def.power[t.level] * pct(best.atk, synergy('kingdom'), teamAtk, def.pop <= 2 ? 35 * relic('plain') : 0),
-        haste: pct(12 * relic('haste')),
+        haste: pct(best.haste, 12 * relic('haste')),
         range,
-        crit: (RULES.critChance + (best.crit || 0) + 10 * relic('crit') + (def.role === 'archer' ? synergy('archer') : 0)) / 100,
+        crit: (RULES.critChance + (best.crit || 0) + 10 * relic('crit') + (def.roles.includes('archer') ? synergy('archer') : 0)) / 100,
         critDamage: RULES.critDamage + synergy('assassin') / 100,
         splash: pct(synergy('gunner'), 20 * relic('powder')),
         mana: pct(synergy('mage'), 30 * relic('mana')),
@@ -233,32 +258,73 @@ export function createGame(seed = 1, mode = 'easy', mapId = FIRST_MAP) {
     tryFuse();
   }
 
-  // 三圣归一：场上有三个盗圣就合成盗神，站在打得最多的那个的位置上。中间留一点时间给画面，这时卖掉一个就不合了
+  // 小偷的两次自动合成。main 留在原地变身，rest 的石台空出来
+  function recipe() {
+    const saints = saintsIn(state.towers).sort((a, b) => (b.dealt || 0) - (a.dealt || 0)); // 打得最多的排前面
+    const god = state.wave > HONOR.after && state.towers.find((t) => t && t.type === FUSED.id && t.level === FUSED.level);
+    if (god && saints.length >= HONOR.saints) return { main: god, rest: saints.slice(0, HONOR.saints), level: HONOR.level }; // 盗亦有道
+    if (relic('fusion') && saints.length >= FUSED.need) return { main: saints[0], rest: saints.slice(1, FUSED.need), level: FUSED.level }; // 三圣归一：盗神
+    return null;
+  }
+  // 凑齐了就合。中间留一点时间给画面，这时卖掉一个就不合了
   function tryFuse() {
-    const fuse = () => {
-      const [main, ...rest] = saintsIn(state.towers).sort((a, b) => (b.dealt || 0) - (a.dealt || 0));
-      return rest.length + 1 >= FUSED.need && { main, rest: rest.slice(0, FUSED.need - 1) };
-    };
-    const found = relic('fusion') && !fusing && fuse();
+    const found = !fusing && recipe();
     if (!found) return;
     fusing = true;
-    emit('fusing', { pad: found.main.pad, from: found.rest.map((t) => t.pad) });
-    later(0.8, () => {
+    emit('fusing', { pad: found.main.pad, from: found.rest.map((t) => t.pad), level: found.level });
+    later(MERGE, () => {
       fusing = false;
-      const group = fuse();
+      const group = recipe();
       if (!group) return;
-      const { main, rest } = group;
+      const { main, rest, level } = group;
       for (const t of rest) {
         main.spent += t.spent;
         main.dealt = (main.dealt || 0) + (t.dealt || 0);
         state.towers[t.pad] = null;
       }
-      main.level = FUSED.level;
+      main.level = level;
       dirty = true;
       refreshStats();
-      emit('fuse', { pad: main.pad, from: rest.map((t) => t.pad), unit: main.type, level: main.level });
+      emit('fuse', { pad: main.pad, from: rest.map((t) => t.pad), unit: main.type, level });
     });
   }
+
+  // 两张不同的满级红卡融合成隐藏卡，站在 pad 上，other 腾出来。飞过去的时候卖掉或移走一个就不合了
+  function mayFuse(pad) {
+    if (!playing()) return fail('现在不能融合');
+    const t = state.towers[pad];
+    if (!t) return fail('这里没有单位');
+    if (t.merging) return fail('正在融合');
+    if (!isRipe(t)) return fail('满级的红卡才能融合');
+    return partnersOf(state.towers, pad).length ? ok() : fail(state.towers.some((o) => isRipe(o) && o.type !== t.type) ? '这种隐藏卡场上已经有了' : '还缺一张不同的满级红卡');
+  }
+  function fuse(pad, other) {
+    const may = mayFuse(pad);
+    if (!may.ok) return may;
+    if (!partnersOf(state.towers, pad).includes(other)) return fail('这两张不能融合');
+    const [a, b] = [state.towers[pad], state.towers[other]];
+    const type = fusionOf(a.type, b.type);
+    a.merging = b.merging = type;
+    emit('fusing', { pad, from: [other], unit: type });
+    later(MERGE, () => {
+      a.merging = b.merging = null;
+      if (state.towers[pad] !== a || state.towers[other] !== b) return;
+      const before = tiers();
+      state.towers[other] = null;
+      state.towers[pad] = {
+        ...newTower(type, pad, a.spent + b.spent), mana: Math.max(a.mana, b.mana), moveAt: a.moveAt,
+      };
+      compute();
+      emit('fuse', { pad, from: [other], unit: type, level: 0 });
+      announceTiers(before);
+    });
+    return ok({ unit: type });
+  }
+  const tiers = () => new Map(state.synergies.map((s) => [s.tag, s.tier]));
+  const announceTiers = (before) => { for (const s of state.synergies) if (s.tier > (before.get(s.tag) || 0)) emit('synergy', { tag: s.tag, tier: s.tier }); };
+  const newTower = (type, pad, spent) => ({
+    type, pad, level: 0, spent, cooldown: 0.25, mana: 0, count: 0, stack: 0, focus: 0, kills: 0, s: null, moveAt: 0, // moveAt：到这个时刻才能再移动；kills：自己打倒了几个
+  });
 
   function build(pad, slot) {
     if (!playing()) return fail('现在不能上阵');
@@ -271,13 +337,11 @@ export function createGame(seed = 1, mode = 'easy', mapId = FIRST_MAP) {
     if (atLimit(state.towers, type)) return fail(`${def.name}最多上 ${def.limit} 个`);
     if (popUsed() + def.pop > state.popCap) return fail(`人口不够，${def.name}要占 ${def.pop} 人口`, { need: 'pop' });
     if (!pay(def.cost)) return poor(def.cost);
-    state.towers[pad] = {
-      type, pad, level: 0, spent: def.cost, cooldown: 0.25, mana: 0, count: 0, stack: 0, focus: 0, s: null, moveAt: 0, // moveAt：到这个时刻才能再移动
-    };
-    const before = new Map(state.synergies.map((s) => [s.tag, s.tier]));
+    state.towers[pad] = newTower(type, pad, def.cost);
+    const before = tiers();
     compute();
     emit('build', { pad, unit: type, rarity: def.rarity });
-    for (const s of state.synergies) if (s.tier > (before.get(s.tag) || 0)) emit('synergy', { tag: s.tag, tier: s.tier });
+    announceTiers(before);
     return ok({ action: 'build' });
   }
 
@@ -285,7 +349,7 @@ export function createGame(seed = 1, mode = 'easy', mapId = FIRST_MAP) {
     if (!playing()) return fail('现在不能升级');
     if (!state.towers[pad]) return fail('先选一张卡');
     const price = upgradePrice(pad);
-    if (price === null) return fail('已经满级');
+    if (price === null) return fail(isHidden(state.towers[pad].type) ? '隐藏卡不用升级，打倒怪就会变强' : '已经满级');
     if (!pay(price)) return poor(price);
     levelUp(pad, price);
     return ok({ action: 'upgrade' });
@@ -307,6 +371,7 @@ export function createGame(seed = 1, mode = 'easy', mapId = FIRST_MAP) {
   function mayMove(pad) {
     if (!playing()) return fail('现在不能移动');
     if (!state.towers[pad]) return fail('这里没有单位');
+    if (state.towers[pad].merging) return fail('正在融合');
     if (moveWait(pad)) return fail(`刚移动过，${moveWait(pad)} 秒后才能再移`);
     if (state.towers.every(Boolean)) return fail('没有空石台了');
     return ok();
@@ -404,7 +469,7 @@ export function createGame(seed = 1, mode = 'easy', mapId = FIRST_MAP) {
   }
   function steal(t, e, base) {
     const twice = rng() < 0.25 * relic('steal');
-    const gold = earn((base + relic('extraCoin')) * (twice ? 2 : 1) * (isFused(t) ? FUSED.gold : 1), 'steal');
+    const gold = earn((base + relic('extraCoin')) * (twice ? 2 : 1) * (fusedOf(t)?.gold || 1), 'steal');
     state.stolen += gold;
     emit('steal', { pad: t.pad, x: e.x, z: e.z, gold, twice });
   }
@@ -422,6 +487,7 @@ export function createGame(seed = 1, mode = 'easy', mapId = FIRST_MAP) {
     e.dead = true;
     e.hp = 0;
     state.kills += 1;
+    if (by) grow(by);
     const gold = e.gold ? earn(e.gold, 'kill') : 0;
     emit('die', { x: e.x, z: e.z, enemy: e.type, gold });
     if (relic('trophy') && state.kills % TROPHY_EVERY === 0) dirty = true;
@@ -432,12 +498,21 @@ export function createGame(seed = 1, mode = 'easy', mapId = FIRST_MAP) {
       emit('split', { x: e.x, z: e.z });
     }
     for (const t of units()) {
-      const p = PASSIVES[UNITS[t.type].skill.id];
-      if (p?.nearbyFall && t.s && dist2(at(t), e) <= (t.s.range + 0.8) ** 2) p.nearbyFall(t);
+      const p = talentOf(t);
+      if (!(p?.nearbyFall || p?.fall) || !t.s || dist2(at(t), e) > (t.s.range + 0.8) ** 2) continue;
+      p.nearbyFall?.(t);
+      p.fall?.(api, t, e, talentValue(t));
     }
     if (e.poisonT > 0 && e.itch) {
       for (const o of around(e, 1.1).slice(0, 4)) poison(o, e.poisonDps, 3, e.poisonBy, true);
     }
+  }
+
+  // 隐藏卡靠打倒怪成长，每多一层提醒一下
+  function grow(t) {
+    t.kills += 1;
+    const { active } = UNITS[t.type];
+    if (isHidden(t.type) && t.kills % GROW.every === 0 && t.kills / GROW.every <= active.n[2] && state.towers[t.pad] === t) emit('grow', { pad: t.pad, unit: t.type, kills: t.kills });
   }
 
   // 连环爆竹：伤害看倒下的怪有多少生命，后期照样有用
@@ -458,7 +533,7 @@ export function createGame(seed = 1, mode = 'easy', mapId = FIRST_MAP) {
       if (e.hp < e.maxHp * 0.3) dmg *= 1 + 0.3 * relic('finisher');
       if (e.elite) dmg *= 1 + 0.3 * relic('king');
       if (relic('rich')) dmg *= 1 + Math.min(30, Math.floor(state.gold / 100) * 3) / 100;
-      if (by && e.elite && UNITS[by.type].role === 'warrior') dmg *= 1 + synergy('warrior') / 100;
+      if (by && e.elite && UNITS[by.type].roles.includes('warrior')) dmg *= 1 + synergy('warrior') / 100;
       if (!pierceArmor) {
         const armor = e.armor - (e.breakT > 0 ? e.breakK : 0) - synergy('forest') - 15 * relic('pierce');
         dmg *= 1 - Math.max(-50, Math.min(85, armor)) / 100;
@@ -477,8 +552,9 @@ export function createGame(seed = 1, mode = 'easy', mapId = FIRST_MAP) {
     e.slowT = Math.max(e.slowT, time);
   }
   // 控制结束后有短暂免疫，避免一直定住
-  function freeze(e, time) {
+  function freeze(e, time, look = 'ice') { // look：画面上是冻在冰里，还是被藤蔓缠着
     if (e.dead || e.steady || e.freezeT > 0 || e.immuneT > 0) return;
+    e.held = look;
     e.freezeT = time * (1 + synergy('frost') / 100) * (e.elite ? 0.35 : 1);
   }
   function push(e, distance) {
@@ -499,13 +575,13 @@ export function createGame(seed = 1, mode = 'easy', mapId = FIRST_MAP) {
   function breakArmor(e, k, time) { e.breakK = e.breakT > 0 ? Math.max(e.breakK, k) : k; e.breakT = time; }
 
   // 一次普通命中：算倍数、触发被动和羁绊
-  function strike(t, e, power = 1, skill = false) {
+  function strike(t, e, power = 1, skill = false, look) {
     if (e.dead) return;
     if (e.dodge && !skill && e.freezeT <= 0 && rng() * 100 < e.dodge) { emit('dodge', { id: e.id, x: e.x, z: e.z }); return; }
-    const p = PASSIVES[UNITS[t.type].skill.id];
-    const v = skillValue(t);
+    const p = talentOf(t);
+    const v = talentValue(t);
     const dmg = t.s.atk * power * (p?.power && !skill ? p.power(api, t, e, v) : 1) + (p?.extra && !skill ? p.extra(api, t) : 0);
-    if (p?.hit && !skill) p.hit(api, t, e, v, dmg);
+    if (p?.hit && !skill) p.hit(api, t, e, v, dmg, look);
     const flame = synergy('flame');
     if (flame) burn(e, dmg * flame / 100, 2, t);
     hurt(e, dmg, { by: t });
@@ -535,10 +611,9 @@ export function createGame(seed = 1, mode = 'easy', mapId = FIRST_MAP) {
 
   // side：同一次攻击里多出来的那几发，画面上不再重复放出手特效
   // echo：对同一个怪连发的后几枚，画面上用轻一点的拖尾和命中
-  function launch(t, target, { power = 1, skill, side, echo, delay = 0 } = {}) {
+  function launch(t, target, { power = 1, skill, side, echo, delay = 0, look: shot = UNITS[t.type].shot } = {}) {
     const def = UNITS[t.type];
-    const { shot } = def;
-    const flight = shot === 'slash' ? 0 : Math.sqrt(dist2(at(t), target)) / SHOT_SPEED * (def.splash ? 1.4 : 1);
+    const flight = MELEE.includes(shot) ? 0 : Math.sqrt(dist2(at(t), target)) / SHOT_SPEED * (def.splash ? 1.4 : 1);
     const go = () => {
       emit('fire', { pad: t.pad, unit: t.type, look: shot, top: api.maxed(t), side, x: target.x, z: target.z });
       const s = { id: nextId++, pad: t.pad, by: t, look: shot, target, t: 0, flight, power, skill, echo };
@@ -553,12 +628,12 @@ export function createGame(seed = 1, mode = 'easy', mapId = FIRST_MAP) {
     if (def.splash) {
       const radius = def.splash * t.s.splash;
       emit('blast', { pad: t.pad, ...p, radius, look });
-      for (const e of around(p, radius)) strike(t, e, power, skill);
+      for (const e of around(p, radius)) strike(t, e, power, skill, look);
     } else if (!target.dead) {
       emit('hit', { pad: t.pad, ...p, look, echo });
-      strike(t, target, power, skill);
+      strike(t, target, power, skill, look);
     }
-    PASSIVES[def.skill.id]?.land?.(api, t, p, skillValue(t));
+    talentOf(t)?.land?.(api, t, p, talentValue(t));
   }
 
   const api = {
@@ -566,6 +641,23 @@ export function createGame(seed = 1, mode = 'easy', mapId = FIRST_MAP) {
     strike, blast, chainLightning, launch,
     maxed: (t) => t.level >= maxLevel(t.type),
     gold: () => state.gold,
+    now: () => state.time,
+    herd(t, dmg) { map.routes.forEach((_, route) => state.herds.push({ id: nextId++, by: t, dmg, route, d: map.tracks[route].length, hit: new Set() })); },
+    // 路上怪最多的几处，彼此隔开 gap；怪不够多，就接着往领头那个的前面排
+    spots(n, gap) {
+      const list = alive().map((e) => ({ x: e.x, z: e.z, n: around(e, 1.2).length + (e.elite ? 2 : 0) })).sort((a, b) => b.n - a.n);
+      const out = [];
+      const clear = (p) => out.every((o) => dist2(o, p) >= gap * gap);
+      for (const p of list) if (out.length < n && clear(p)) out.push({ x: p.x, z: p.z });
+      const [lead] = alive().sort(nearest);
+      for (let i = 1; lead && out.length < n && i < 9; i++) {
+        const d = lead.d + gap * i;
+        if (d > map.tracks[lead.route].length - 0.6) break;
+        const p = pointAt(map, lead.route, d);
+        if (clear(p)) out.push({ x: p.x, z: p.z });
+      }
+      return out;
+    },
     buff(kind, k, time) { state.buffs[kind] = { k, t: time }; },
     zone(z) { state.zones.push({ id: nextId++, t: 0, ...z }); },
     drop(d) { state.drops.push({ id: nextId++, t: 0, ...d }); },
@@ -596,13 +688,14 @@ export function createGame(seed = 1, mode = 'easy', mapId = FIRST_MAP) {
     const busy = state.enemies.length > 0;
     for (const t of units()) {
       const def = UNITS[t.type];
-      const { skill } = def;
-      const p = PASSIVES[skill.id];
-      const v = skillValue(t);
+      const { active: skill } = def;
+      const p = talentOf(t);
+      const v = talentValue(t);
       p?.tick?.(api, t, v, STEP);
-      if (skill.active && busy) {
+      if (skill && busy) {
         t.mana = Math.min(MANA, t.mana + (MANA / skill.cd) * t.s.mana * STEP);
-        if (t.mana >= MANA && ACTIVES[skill.id](api, t, v) !== false) {
+        const { v: force, n } = isHidden(t.type) ? grown(skill, t.kills) : { v: valueOf(t, skill) };
+        if (t.mana >= MANA && ACTIVES[skill.id](api, t, force, n) !== false) {
           t.mana = 0;
           emit('cast', { pad: t.pad, unit: t.type, name: skill.name });
         }
@@ -625,16 +718,30 @@ export function createGame(seed = 1, mode = 'easy', mapId = FIRST_MAP) {
     for (const k of due) k.run();
     for (const s of state.shots) { s.t += STEP; if (s.t >= s.flight) { s.done = true; impact(s); } }
     state.shots = state.shots.filter((s) => !s.done);
-    for (const d of state.drops) { d.t += STEP; if (d.t >= d.delay) { d.done = true; blast(d.by, d, d.radius, d.dmg, d.look); } }
+    for (const d of state.drops) { d.t += STEP; if (d.t >= d.delay) { d.done = true; blast(d.by, d, d.radius, d.dmg, d.look); d.land?.(); } }
     state.drops = state.drops.filter((d) => !d.done);
     for (const z of state.zones) {
       z.t += STEP;
       for (const e of around(z, z.r)) {
         if (z.armor) breakArmor(e, z.armor, 0.3);
+        if (z.slow) slow(e, z.slow, 0.3);
+        if (z.trap && !(z.caught ||= new Set()).has(e.id)) { z.caught.add(e.id); freeze(e, z.trap); } // 踩到冻一次
         dot(e, z.dps, z.by);
       }
     }
     state.zones = state.zones.filter((z) => z.t < z.time);
+    for (const h of state.herds) { // 从宝库往回跑，每个怪撞一次
+      h.d -= HERD.speed * STEP;
+      Object.assign(h, pointAt(map, h.route, Math.max(0, h.d)));
+      for (const e of alive()) {
+        if (e.route !== h.route || Math.abs(e.d - h.d) > HERD.reach || h.hit.has(e.id)) continue;
+        h.hit.add(e.id);
+        emit('trample', { x: e.x, z: e.z });
+        push(e, HERD.push);
+        hurt(e, h.dmg, { by: h.by });
+      }
+    }
+    state.herds = state.herds.filter((h) => h.d > 0.6);
     for (const b of Object.values(state.buffs)) b.t = Math.max(0, b.t - STEP);
     if (relic('cold')) {
       state.coldT -= STEP;
@@ -724,8 +831,8 @@ export function createGame(seed = 1, mode = 'easy', mapId = FIRST_MAP) {
     if (relic('interest')) state.gold += Math.min(INTEREST_CAP, Math.floor(state.gold * 0.1));
     state.lives += relic('mason');
     for (const t of units()) {
-      PASSIVES[UNITS[t.type].skill.id]?.wave?.(t);
-      if (relic('charge') && UNITS[t.type].skill.active) t.mana = MANA;
+      talentOf(t)?.wave?.(t);
+      if (relic('charge') && UNITS[t.type].active) t.mana = MANA;
     }
     let delay = 0;
     let n = 0; // 有几条路就轮流走
@@ -733,6 +840,7 @@ export function createGame(seed = 1, mode = 'easy', mapId = FIRST_MAP) {
       for (let i = 0; i < count; i++) { state.spawns.push({ type, wave: state.wave, at: delay, route: n++ % map.routes.length }); delay += gap; }
     }
     emit('wave', { wave: state.wave, special: plan[state.wave - 1].special });
+    tryFuse(); // 过了第 50 波，盗神等着的那一次合成就能开始了
   }
 
   function stepWaves() {
@@ -774,6 +882,30 @@ export function createGame(seed = 1, mode = 'easy', mapId = FIRST_MAP) {
     return ok();
   }
 
+  // 存成一段文字，随时能存。飞着的弹体、放到一半的技能不存，接着打的时候重新出手；波次安排用种子重新排，抽卡接着原来的往下抽
+  function save() {
+    const { plan: _, shots, drops, zones, herds, ...rest } = state;
+    const padOf = (t) => (t && state.towers[t.pad] === t ? t.pad : null); // 已经卖掉的就不记了
+    return JSON.stringify({
+      v: SAVE, seed, mode, map: mapId, rng: rng.at(), nextId,
+      state: {
+        ...rest,
+        towers: state.towers.map((t) => t && { ...t, s: null, merging: null }),
+        enemies: alive().map((e) => ({ ...e, seeded: false, poisonBy: padOf(e.poisonBy), burnBy: padOf(e.burnBy) })), // 谁下的毒、谁点的火，记成几号石台
+      },
+    });
+  }
+  function restore() {
+    Object.assign(state, saved.state);
+    for (const e of state.enemies) { e.poisonBy = state.towers[e.poisonBy] || null; e.burnBy = state.towers[e.burnBy] || null; }
+    reach(state.wave + AHEAD);
+    rng.jump(saved.rng);
+    nextId = saved.nextId;
+    compute();
+    tryFuse(); // 自动合成到一半存的，重新合
+  }
+  if (saved) restore();
+
   function update(dt) {
     if (!playing()) return;
     acc += Math.min(dt, 0.25);
@@ -781,7 +913,7 @@ export function createGame(seed = 1, mode = 'easy', mapId = FIRST_MAP) {
   }
 
   return {
-    state, update, settle, build, upgrade, sell, move, mayMove, moveWait, refresh, buyPop, pickRelic, rerollRelics,
+    state, update, settle, save, build, upgrade, sell, fuse, mayFuse, move, mayMove, moveWait, refresh, buyPop, pickRelic, rerollRelics,
     popUsed, popPrice, refreshPrice, odds, upgradePrice, sellPrice,
     takeEvents() { const out = events; events = []; return out; },
   };

@@ -1,16 +1,16 @@
 // 把玩法、画面、平台接起来。平台适配需要提供的东西见 src/platform/web.js。
 import { ENEMIES, MODES, SPECIALS, TRAITS } from './core/config.js';
 import { FIRST_MAP, MAPS } from './core/maps.js';
-import { createGame } from './core/game.js';
-import { FUSED, RARITY, SYNERGIES, UNITS, UNIT_IDS, canPlace, maxLevel, nameAt, saintsIn } from './core/units.js';
+import { createGame, loadGame } from './core/game.js';
+import { FUSED, HIDDEN_IDS, HONOR, RARITY, SYNERGIES, UNITS, UNIT_IDS, canPlace, fusionOf, isHidden, maxLevel, nameAt, partnersOf, saintsIn } from './core/units.js';
 import { createScene } from './view/scene.js';
-import { createHud } from './view/hud.js';
 import { createAudio } from './audio.js';
 import { createPacer } from './pacer.js';
 
 const TAP_SLOP = 14; // 手指移动超过这个距离就不算点按
+const PRESS = 0.7; // 只能点按的界面里，按着超过几秒不算点
 const HAUL_SLOP = 26; // 按着场上的单位要移动这么远才算拖它，比拖卡大一点，免得误触
-const NONE = { slot: null, card: null, pad: null, moving: false, over: null, tag: null, special: false, odds: false };
+const NONE = { slot: null, card: null, pad: null, moving: false, fusing: false, over: null, tag: null, special: false, odds: false };
 const DROP = 100; // 拖着卡松手时，离石台多近算放上去（设计尺寸，比点按宽松）
 const WARN = 2.2; // 操作没成功的原因显示几秒
 const GUIDE = 3.5; // “点一个空石台”显示几秒，之后只留亮圈，不一直挡着
@@ -18,6 +18,7 @@ const TIP = 5; // 新手提示显示几秒
 const BREATH = 4; // 两条新手提示之间隔几秒
 const ROOKIE = 3; // 没通关过、打完的局数比这少，算新手
 const KEEP = 10; // 战绩留最好的几局
+const COUNT = 3; // 切出去回来、接着打上一局时，倒数几秒再开始
 // 选难度画面背后的演示：[单位, 等级]，站在露出来的那一段路边
 const SHOW = [['thief', 4], ['archer', 2], ['frostmage', 2], ['knight', 2], ['king', 2]];
 const stands = ({ pads }) => pads.map((_, i) => i).filter((i) => pads[i][1] > -4.4).sort((a, b) => { const far = ([x, z]) => Math.abs(z + 1.6) + Math.abs(x) * 0.35; return far(pads[a]) - far(pads[b]); });
@@ -39,29 +40,40 @@ function readRuns(saved, records) {
   return rankRuns(Object.entries(records).filter(([, r]) => r.wave).map(([mode, r]) => ({ mode, stolen: r.stolen, wave: r.wave, won: r.wins > 0, at: 0 })));
 }
 
-export function startApp(platform, { seed, map } = {}) {
+// 合成过的隐藏卡，图鉴里能看
+const readFound = (saved) => HIDDEN_IDS.filter((id) => Array.isArray(saved?.found) && saved.found.includes(id));
+
+// hud：做界面的函数，(platform, scene) → 界面。电脑、微信和抖音详情页用 view/hud.js，抖音信息流用 scenes/feed.js，打到一半可以用 show 换
+export function startApp(platform, { hud: firstHud, seed, map } = {}) {
   const roll = () => seed ?? Math.floor(Math.random() * 2 ** 31);
   const saved = platform.load();
   let place = [map, saved?.map, FIRST_MAP].find((id) => MAPS[id]); // 在哪张地图上打
+  let touched = false; // 开局以后改过设置或打完过一局，云端存档晚到时不能盖掉
   const scene = createScene(platform, place);
-  const hud = createHud(platform, scene);
+  let hud = null;
   const records = readRecords(saved);
   let runs = readRuns(saved, records);
+  let found = readFound(saved);
   let speed = saved?.speed === 2 ? 2 : 1; // 对局快慢，只有单人玩法能调
   let chart = true; // 对局里的伤害面板：每局开始都是展开的，点标题收起
   let muted = platform.muteButton && !!saved?.muted;
   let music = !platform.muteButton || saved?.music !== false; // 默认打开
   const audio = createAudio(platform.audio, { muted, music });
-  let screen = 'menu'; // menu 选难度 | play | pause | rank 排行榜
+  let screen = 'menu'; // menu 选难度 | ask 开新局之前先问上一局怎么办 | play | pause | rank 排行榜 | help 玩法说明
   let rank = null; // 排行榜：{ tab, state, from: 从哪个画面来的 }
   let game = demo();
+  let real = false; // 正在打的是自己的一局，不是首页背后的演示
+  let held = null; // 打到一半、停在首页的那一局
+  let asking = null; // 上一局还没打完就想开新的：想开哪个难度
+  let away = false; // 停在暂停画面是因为切出去了
+  let ready = 0; // 倒数还剩几秒，数完才开始
   let focus = NONE; // 当前选中的卡牌、场上单位或羁绊。moving：正在给选中的单位挑新位置
   let message = null; // 操作没成功的原因，或者下一步怎么做：{ text, sub, need, lack, at, hold: 显示几秒 }
   let tip = null; // 正在显示的新手提示
   let told = new Set(); // 这一局出过的新手提示，每条只出一次
   let coachAt = 0; // 下次什么时候再看要不要出新手提示
   let quietUntil = 0; // 上一条提示刚收起，先歇一会儿
-  let guided = !!saved?.guided || runs.length > 0; // 看过开局的玩法说明了
+  let guided = platform.inline || !!saved?.guided || runs.length > 0; // 看过开局的玩法说明了。inline 的平台没有这一页
   let help = null; // 玩法说明：{ page, tag, from: 从哪个画面来的, start: 看完直接开始哪个难度 }
   let dealtAt = -1; // 上次换卡的时刻
   let banner = null;
@@ -73,13 +85,14 @@ export function startApp(platform, { seed, map } = {}) {
   let lastFrame = 0;
   let leaving = false; // 无尽模式点过一次“结束并结算”，再点一次才真的结束
   let paused = false;
-  let down = null; // 手指按下的位置，card 是按在第几张卡上，unit 是按在哪个石台的单位上
+  let turn = 0;
+  let down = null; // 手指按下的位置，at 是什么时候按的，card 是按在第几张卡上，unit 是按在哪个石台的单位上
   let drag = null; // 正拖着卡或单位的手指位置
   const pacer = createPacer((level) => scene.easeOff(level));
   // 卡面头像的准备顺序：便宜的先来，开局最常见；特殊怪的头像在顶栏用
   const ranks = Object.keys(RARITY);
   const cheapFirst = [...UNIT_IDS].sort((a, b) => ranks.indexOf(UNITS[a].rarity) - ranks.indexOf(UNITS[b].rarity));
-  const faces = ['thief', ...cheapFirst.filter((id) => id !== 'thief')].map((id) => `${id}:0`).concat(Object.keys(SPECIALS).map((id) => `enemy:${id}`));
+  const faces = ['thief', ...cheapFirst.filter((id) => id !== 'thief')].map((id) => `${id}:0`).concat(Object.keys(SPECIALS).map((id) => `enemy:${id}`), found.map((id) => `${id}:0`));
 
   function demo() {
     const g = createGame(Math.floor(Math.random() * 1000), 'easy', place);
@@ -97,6 +110,9 @@ export function startApp(platform, { seed, map } = {}) {
   function open(next, to) {
     chart = true;
     game = next;
+    real = to === 'play';
+    away = false;
+    ready = 0;
     screen = to;
     focus = NONE;
     message = tip = null;
@@ -106,11 +122,27 @@ export function startApp(platform, { seed, map } = {}) {
     drag = null;
     scene.reset(game.state.map);
     audio.restart();
+    if (hud.fitsMap) resize(); // 镜头跟着每张地图的石台走
+  }
+
+  // 换一套界面，正在打的这一局接着打。只能点按的界面（信息流）没有选难度和暂停画面，直接开打
+  function show(make) {
+    const fromFeed = hud?.tapOnly;
+    hud?.dispose();
+    hud = make(platform, scene);
+    lift();
+    focus = NONE;
+    message = tip = null;
+    const begun = game.state.wave > 1 || game.state.towers.some(Boolean) || !!game.state.moves;
+    if (hud.tapOnly && screen === 'pause') screen = 'play';
+    const fresh = hud.tapOnly && screen !== 'play' ? createGame(roll(), 'easy', place) : fromFeed && !begun && game.state.phase === 'play' ? demo() : null; // 还没动手就点进来了：先选地图和难度
+    if (fresh) open(fresh, hud.tapOnly ? 'play' : 'menu');
+    if (!fresh || !hud.fitsMap) resize();
   }
 
   function resize() {
     const size = platform.size();
-    scene.resize(size, hud.resize(size));
+    scene.resize(size, hud.resize(size, game.state.map));
     if (screen === 'rank' && rank.tab === 'friends') showFriends();
   }
 
@@ -133,7 +165,41 @@ export function startApp(platform, { seed, map } = {}) {
     tip = { ...next, at: clock, until: next.stay ? Infinity : clock + TIP };
   }
 
-  const remember = () => platform.save({ records, runs, speed, muted, music, guided, map: place });
+  // ---- 打到一半的一局 ----
+  // 切出去的时候和每波开始都存一次，被系统关掉也能接着打。平台没有 saveRun 就不做
+  const begun = () => !!platform.saveRun && real && game.state.wave > 0 && ['play', 'relic'].includes(game.state.phase);
+  const keep = (now) => { if (begun()) platform.saveRun(game.save(), now); };
+  function forget() {
+    held = null;
+    platform.saveRun?.(null);
+  }
+  function pickUp() { // 打开游戏时，看有没有上次没打完的
+    const text = platform.loadRun?.();
+    if (!text) return;
+    held = loadGame(text);
+    if (held) return;
+    try { // 更新以后认不出来的旧存档：不能接着打，成绩照样记下来
+      const { mode, state } = JSON.parse(text);
+      if (MODES[mode] && Number.isFinite(state.stolen) && state.wave > 0) log({ mode, stolen: state.stolen, wave: state.wave, won: false });
+    } catch { /* 连成绩都读不出来，只能算了 */ }
+    forget();
+  }
+  function carryOn(next) { // 接着打：先看清场上，倒数完再开始
+    place = next.state.map;
+    held = asking = null;
+    open(next, 'play');
+    scene.render(game.state, 1, NONE); // 单位直接站好，不用一个个冒出来
+    ready = COUNT;
+  }
+  function leave() { // 切到后台
+    lift();
+    keep(true);
+    if (platform.inline || !real) return;
+    if (screen === 'play' && game.state.phase === 'play') ACT.pause();
+    away = screen === 'pause';
+  }
+
+  const remember = () => { touched = true; platform.save({ records, runs, found, speed, muted, music, guided, map: place }); };
 
   // 好友榜由平台画：先要授权，再把自己的最好成绩报上去
   function showFriends() {
@@ -149,10 +215,20 @@ export function startApp(platform, { seed, map } = {}) {
 
   const ACT = {
     mode({ mode }) {
+      if (held) { asking = mode; screen = 'ask'; return; }
       if (guided) { open(createGame(roll(), mode, place), 'play'); return; }
       help = { page: 'play', tag: 'thief', from: screen, start: mode }; // 第一次玩：先看一页说明，看完直接开始
       screen = 'help';
     },
+    goon: () => carryOn(held),
+    fresh() { // 不要上一局了：成绩记下来，开新的
+      const { mode, stolen, wave } = held.state;
+      log({ mode, stolen, wave, won: false });
+      forget();
+      open(createGame(roll(), asking, place), 'play');
+      asking = null;
+    },
+    cancel: () => { asking = null; screen = 'menu'; },
     place({ step }) { // 换一张地图，背后的演示跟着换
       const ids = Object.keys(MAPS);
       place = ids[(ids.indexOf(place) + step + ids.length) % ids.length];
@@ -166,14 +242,21 @@ export function startApp(platform, { seed, map } = {}) {
     },
     page: ({ page }) => { help = { ...help, page }; },
     look: ({ tag }) => { help = { ...help, tag }; },
+    book: ({ id }) => { help = { ...help, book: id }; },
     again: () => open(createGame(roll(), game.state.mode, game.state.map), 'play'),
     menu: () => open(demo(), 'menu'),
     quit() {
-      if (!MODES[game.state.mode].endless || !game.state.wave) { open(demo(), 'menu'); return; }
+      if (!MODES[game.state.mode].endless || !game.state.wave) {
+        const half = begun() ? game : null; // 回首页，这一局留着，想打再接着打
+        keep(true);
+        open(demo(), 'menu');
+        held = half;
+        return;
+      }
       if (leaving) { game.settle(); screen = 'play'; } else leaving = true;
     },
-    pause: () => { screen = 'pause'; focus = NONE; leaving = false; },
-    resume: () => { screen = 'play'; },
+    pause: () => { screen = 'pause'; focus = NONE; leaving = away = false; },
+    resume: () => { screen = 'play'; if (away) ready = COUNT; away = false; },
     speed: () => { speed = speed === 1 ? 2 : 1; remember(); },
     chart: ({ open }) => { chart = !open; },
     rank: () => { rank = { from: screen }; screen = 'rank'; focus = NONE; openTab(platform.friends ? 'friends' : 'mine'); },
@@ -207,24 +290,39 @@ export function startApp(platform, { seed, map } = {}) {
       message = { text: '点一个亮圈的空石台', sub: `把${nameAt(type, level)}移过去，点别处取消`, at: clock, hold: GUIDE };
       audio.play('tap');
     },
+    fuse() { // 再点另一张红卡
+      if (!say(game.mayFuse(focus.pad))) return;
+      focus = { ...focus, fusing: true };
+      message = { text: '点另一张亮圈的红卡', sub: '两张合成一张隐藏卡，点别处取消', at: clock, hold: GUIDE };
+      audio.play('tap');
+    },
     card({ index }) {
       const card = game.state.hand[index];
+      if (hud.about) { focus = { ...NONE, slot: index, card }; message = { ...hud.about(card), at: clock, hold: GUIDE }; return; }
       focus = !card || focus.slot === index ? NONE : { ...NONE, slot: index, card };
     },
     tag: ({ tag }) => { focus = focus.tag === tag ? NONE : { ...NONE, tag }; },
     special: () => { focus = focus.special ? NONE : { ...NONE, special: true }; },
     odds: () => { focus = focus.odds ? NONE : { ...NONE, odds: true }; },
+    // 信息流里只用点一下：空石台放单位，有单位就升级
+    put({ index, slot }) {
+      const { towers, hand } = game.state;
+      if (!say(towers[index] ? game.upgrade(index) : game.build(index, slot))) return;
+      const { type, level } = towers[index];
+      message = { text: level ? `${nameAt(type, level)}升到 ${level + 1} 级` : `${UNITS[hand[slot]].name}就位`, sub: hud.advice?.(game) || '', at: clock, hold: GUIDE };
+    },
     pad({ index }) {
       const unit = game.state.towers[index];
+      if (focus.fusing && partnersOf(game.state.towers, focus.pad).includes(index)) { if (say(game.fuse(focus.pad, index))) focus = NONE; return; }
       if (focus.moving && !unit) { if (say(game.move(focus.pad, index))) focus = NONE; return; }
       if (focus.card && (!unit || unit.type === focus.card)) { if (say(game.build(index, focus.slot))) focus = NONE; return; }
-      const picked = unit && (focus.pad !== index || focus.moving); // 选着卡点到别的单位，就改成看这个单位
+      const picked = unit && (focus.pad !== index || focus.moving || focus.fusing); // 选着卡点到别的单位，就改成看这个单位
       focus = picked ? { ...NONE, pad: index } : NONE;
       if (picked) grow = 0;
     },
   };
   // 花钱的操作由游戏事件出声，这里只管点选
-  const CLICK = ['mode', 'place', 'again', 'menu', 'quit', 'pause', 'resume', 'speed', 'chart', 'rank', 'help', 'page', 'look', 'tab', 'grant', 'back', 'sound', 'music', 'card', 'tag', 'special', 'odds'];
+  const CLICK = ['mode', 'goon', 'fresh', 'cancel', 'place', 'again', 'menu', 'quit', 'pause', 'resume', 'speed', 'chart', 'rank', 'help', 'page', 'look', 'book', 'tab', 'grant', 'back', 'sound', 'music', 'card', 'tag', 'special', 'odds'];
   function tap(point) {
     const hit = hud.pick(point, game.state, screen, focus, rank, help);
     if (screen === 'play') message = null;
@@ -278,8 +376,22 @@ export function startApp(platform, { seed, map } = {}) {
         : trait ? { text: `${elite ? ENEMIES[elite[0]].name : `第 ${e.wave} 波`} · ${SPECIALS[trait].trait}`, sub: TRAITS[trait].desc, color: SPECIALS[trait].color, until: clock + 2.4 }
         : { text: `第 ${e.wave} 波`, sub: elite && `${ENEMIES[elite[0]].name}来袭！`, color: elite ? '#ff9a7a' : undefined, until: clock + 1.5 };
     }
+    if (e.type === 'wave' && e.wave === HONOR.after + 1) { // 盗神在场，盗圣还不够：告诉玩家再养几个
+      const { towers } = game.state;
+      const lack = HONOR.saints - saintsIn(towers).length;
+      if (lack > 0 && towers.some((t) => t && t.type === FUSED.id && t.level === FUSED.level)) message = { text: '盗神还能再变身', sub: `再养 ${lack} 个盗圣，自动合成「盗亦有道」`, at: clock, hold: GUIDE };
+    }
     if (e.type === 'upgrade' && e.top && e.unit === 'thief') banner = { text: '盗圣现世！', sub: '一次射出三枚金币，越打越有钱', color: '#ffd84a', until: clock + 2.4 };
-    if (e.type === 'fuse') banner = { text: '盗神降临！', sub: '三个盗圣合成，钱越多打得越疼', color: '#ffb01e', until: clock + 2.8 };
+    if (e.type === 'fuse' && isHidden(e.unit)) {
+      const first = !found.includes(e.unit);
+      if (first) { found = [...found, e.unit]; remember(); }
+      banner = { text: `${UNITS[e.unit].name}降临！`, sub: first ? '新的隐藏卡！已记进「玩法说明」' : `打倒的怪越多，「${UNITS[e.unit].active.name}」越强`, color: RARITY.hidden.color, until: clock + 3 };
+    } else if (e.type === 'fuse') {
+      const more = MODES[game.state.mode].endless ? `第 ${HONOR.after} 波以后，再加 ${HONOR.saints} 个盗圣还能变身` : '三个盗圣合成，钱越多打得越疼';
+      banner = e.level === HONOR.level
+        ? { text: '盗亦有道！', sub: `一次打 ${HONOR.targets} 个怪，全队攻击 +${HONOR.team}%`, color: '#ffe9a0', until: clock + 3.2 }
+        : { text: '盗神降临！', sub: more, color: '#ffb01e', until: clock + 2.8 };
+    }
     const saints = e.type === 'relic' && e.id === 'fusion' ? saintsIn(game.state.towers).length : FUSED.need;
     if (saints < FUSED.need) banner = { text: '三圣归一', sub: `凑齐 ${FUSED.need} 个盗圣就自动合成，现有 ${saints} 个`, color: '#ffdf6a', until: clock + 2.8 };
     if (e.type === 'synergy') {
@@ -295,10 +407,15 @@ export function startApp(platform, { seed, map } = {}) {
     if (screen !== 'menu') {
       const god = `${FUSED.id}:${FUSED.level}`; // 有机会合成盗神，就提前备好
       if ((relics.fusion || relicOffer?.includes('fusion')) && !(scene.prepare(god, until) && scene.prepareFace(god, until))) return;
+      const honor = `${HONOR.id}:${HONOR.level}`; // 快到第 50 波了，盗亦有道也提前备好
+      if (MODES[game.state.mode].endless && wave > HONOR.after - 5 && relics.fusion && !(scene.prepare(honor, until) && scene.prepareFace(honor, until))) return;
       for (const [type] of plan[wave]?.groups || []) for (const id of [type, ENEMIES[type].split?.[0]]) if (id && !scene.prepare(`enemy:${id}`, until)) return;
       for (const id of hand) if (id && !scene.prepare(`${id}:0`, until)) return;
       for (const t of towers) if (t && t.level < maxLevel(t.type) && !scene.prepare(`${t.type}:${t.level + 1}`, until)) return;
+      const reds = [...new Set(towers.filter((t) => t && UNITS[t.type].rarity === 'red' && t.level).map((t) => t.type))]; // 可能融合出来的隐藏卡
+      for (const a of reds) for (const b of reds) if (a < b) { const key = `${fusionOf(a, b)}:0`; if (!(scene.prepare(key, until) && scene.prepareFace(key, until))) return; }
     }
+    if (platform.inline && ++turn % 3) return; // 抖音不许连着几十帧都新建画布，隔几帧拍一张
     for (const key of faces) if (!scene.prepareFace(key, until)) return;
   }
 
@@ -307,17 +424,22 @@ export function startApp(platform, { seed, map } = {}) {
     const best = records[mode];
     record = stolen > best.stolen;
     far = !!MODES[mode].endless && wave > best.wave;
+    log({ mode, stolen, wave, won: phase === 'won' });
+    forget();
+  }
+  function log({ mode, stolen, wave, won }) { // 记进纪录和排行榜
+    const best = records[mode];
     best.stolen = Math.max(best.stolen, stolen);
     best.wave = Math.max(best.wave, wave);
-    if (phase === 'won') best.wins += 1;
-    const run = { mode, stolen, wave, won: phase === 'won', at: Date.now() };
+    if (won) best.wins += 1;
+    const run = { mode, stolen, wave, won, at: Date.now() };
     runs = rankRuns([...runs, run]);
     if (runs[0] === run) platform.friends?.report(run);
     remember();
   }
 
   // 真正在打的时候全速画；选难度、开宝箱、结算慢一些；暂停时画面不动，更慢。静止的画面少画，手机就不烫
-  const still = () => screen === 'pause' || screen === 'rank' || screen === 'help'; // 对局停着
+  const still = () => ['pause', 'rank', 'help', 'ask'].includes(screen); // 对局停着
   const paceOf = () => (still() ? 'still' : screen === 'menu' || (game.state.phase !== 'play' && reveal >= 1) ? 'calm' : 'full');
   function frame(now) {
     if (!pacer.due(now, paceOf())) { platform.requestFrame(frame); return; }
@@ -329,22 +451,34 @@ export function startApp(platform, { seed, map } = {}) {
       if (banner && clock > banner.until) banner = null;
       grow = Math.min(1, grow + dt * 7);
       reveal = Math.min(1, reveal + dt / 1.4);
-      const step = still() ? 0 : dt * (screen === 'play' ? speed : 1);
-      if (step) game.update(step);
+      const waiting = !still() && hud.before?.(game) === false; // 信息流里还没人动手，先停下来等
+      // 倒数：对局停着，画面照常动，单位马上就位
+      const counting = ready > 0 && screen === 'play' && game.state.phase === 'play';
+      if (counting) {
+        if (Math.ceil(ready - dt) < Math.ceil(ready)) audio.play('tap');
+        ready = Math.max(0, ready - dt);
+      }
+      const step = still() || counting ? 0 : dt * (screen === 'play' && !hud.tapOnly ? speed : 1);
+      if (step && !waiting) game.update(step);
       if (screen === 'menu' && game.state.phase !== 'play') game = game.state.phase === 'relic' ? (game.pickRelic(0), game) : demo();
+      let marked = false;
       for (const e of game.takeEvents()) {
         scene.onEvent(e);
+        marked ||= e.type === 'wave';
         if (screen === 'menu') continue; // 演示不出声，也不记纪录
         if (e.type === 'end') { focus = NONE; reveal = 0; finish(); }
         audio.onEvent(e.type === 'end' && far ? { ...e, won: true } : e); // 无尽模式守得比以前久，也算赢
         announce(e);
+        const note = hud.note?.(e, game.state);
+        if (note) message = { ...note, at: clock };
         if (e.type === 'fuse' && e.from.includes(focus.pad)) { focus = NONE; if (drag) down = drag = null; } // 选中的那个合进去了
         if (e.type === 'refresh') dealtAt = clock;
       }
+      if (marked) keep(); // 每波开始存一次，万一闪退，最多退回这一波的开头
       if (drag && game.state.phase !== 'play') { drag = null; down = null; focus = NONE; } // 拖到一半出宝箱或打完了
-      if (screen === 'play') coach();
-      hud.draw(game, { screen, focus, drag, grow, clock, message: message || tip, dealt: clock - dealtAt, banner, records, runs, rank, help, speed, muted, music, chart, reveal, record, far, leaving });
-      scene.render(game.state, step, focus);
+      if (screen === 'play' && !counting) coach();
+      hud.draw(game, { screen, focus, drag, grow, clock, message: message || (counting ? null : tip), dealt: clock - dealtAt, banner, records, runs, rank, help, speed, muted, music, chart, reveal, record, far, leaving, known: found, half: held && held.state, asking, away, ready });
+      scene.render(game.state, counting ? dt : step, hud.aim?.(game, focus) || focus);
       prepareAhead(screen === 'play' && game.state.phase === 'play' ? 3 : 18);
     }
     platform.requestFrame(frame);
@@ -353,8 +487,8 @@ export function startApp(platform, { seed, map } = {}) {
   platform.onPointer((type, x, y) => {
     pacer.hurry(); // 手指一碰就马上画下一帧
     if (type === 'down') {
-      const hit = screen === 'play' ? hud.pick({ x, y }, game.state, screen, focus) : null;
-      down = { x, y, lastY: y, card: hit?.kind === 'card' ? hit.index : null, unit: hit?.kind === 'pad' && game.state.towers[hit.index] ? hit.index : null };
+      const hit = screen === 'play' && !hud.tapOnly ? hud.pick({ x, y }, game.state, screen, focus) : null;
+      down = { x, y, lastY: y, at: clock, card: hit?.kind === 'card' ? hit.index : null, unit: hit?.kind === 'pad' && game.state.towers[hit.index] ? hit.index : null };
     }
     if (type === 'cancel') lift();
     if (!down) return;
@@ -365,15 +499,30 @@ export function startApp(platform, { seed, map } = {}) {
       if (drag || (down.card !== null && swipe) || (down.unit !== null && gone > HAUL_SLOP)) dragTo(x, y);
     }
     if (type === 'up') {
-      if (drag) { dragTo(x, y); drop(); } else if (!swipe) tap(down);
+      if (drag) { dragTo(x, y); drop(); } else if (!swipe && !(hud.tapOnly && clock - down.at > PRESS)) tap(down);
       down = null;
     }
   });
   platform.onResize(resize);
-  platform.onVisibility((visible) => { paused = !visible; lastFrame = 0; pacer.reset(); lift(); audio.setVisible(visible); });
+  platform.onVisibility((visible) => { if (visible) lift(); else leave(); paused = !visible; lastFrame = 0; pacer.reset(); audio.setVisible(visible); });
   scene.reset(place);
-  resize();
+  pickUp();
+  show(firstHud);
   platform.requestFrame(frame);
 
-  return { get game() { return game; }, get screen() { return screen; }, play: (mode, on = place) => { place = on; open(createGame(roll(), mode, on), 'play'); }, tap, scene, resize, audio };
+  // 云端的存档读回来往往比开局晚：成绩取好的，设置只在玩家还没动过时才用
+  function absorb(late) {
+    const theirs = readRecords(late);
+    for (const [mode, r] of Object.entries(theirs)) {
+      const mine = records[mode];
+      Object.assign(mine, { stolen: Math.max(mine.stolen, r.stolen), wave: Math.max(mine.wave, r.wave), wins: mine.wins + r.wins });
+    }
+    runs = rankRuns([...runs, ...readRuns(late, theirs)]);
+    found = HIDDEN_IDS.filter((id) => found.includes(id) || readFound(late).includes(id));
+    if (touched) { remember(); return; }
+    speed = late?.speed === 2 ? 2 : 1;
+    if (MAPS[late?.map] && screen === 'menu' && late.map !== place) { place = late.map; open(demo(), 'menu'); }
+  }
+
+  return { show, absorb, get game() { return game; }, get screen() { return screen; }, play: (mode, on = place) => { place = on; open(createGame(roll(), mode, on), 'play'); }, tap, scene, resize, audio };
 }

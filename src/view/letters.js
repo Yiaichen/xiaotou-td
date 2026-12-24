@@ -3,6 +3,7 @@ import {
   CanvasTexture, Color, InstancedBufferAttribute, InstancedMesh, LinearFilter, Matrix4, MeshBasicMaterial, PlaneGeometry, SRGBColorSpace, Vector3,
 } from '../../vendor/three/three.module.js';
 import { flush } from './actors.js';
+import { font } from './font.js';
 
 const [COLS, ROWS, CELL, FONT] = [16, 14, 48, 34];
 const UNIT = 0.3 / FONT; // 字号 1 时，字高大约 0.3
@@ -38,7 +39,7 @@ export function createLetters(scene, camera, createCanvas, capacity = 160) {
     if (glyphs.size >= COLS * ROWS) return glyphs.get('?');
     const [cx, cy] = [glyphs.size % COLS, Math.floor(glyphs.size / COLS)];
     const [x, y] = [(cx + 0.5) * CELL, (cy + 0.5) * CELL];
-    g.font = `bold ${FONT}px sans-serif`;
+    g.font = font(FONT);
     g.textAlign = 'center';
     g.textBaseline = 'middle';
     g.lineWidth = 7;

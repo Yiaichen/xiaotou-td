@@ -1,48 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createCamera } from '../src/view/camera.js';
 import { createHud, damageRows, short, wholePercent } from '../src/view/hud.js';
 import { createGame } from '../src/core/game.js';
 import { MAPS, pointAt } from '../src/core/maps.js';
 import { SPECIALS, TRAITS } from '../src/core/config.js';
-import { RARITY, SYNERGIES, UNITS, canPlace } from '../src/core/units.js';
-import { GROUPS, HOW, membersOf } from '../src/view/help.js';
+import { GROW, HIDDEN_IDS, RARITY, SYNERGIES, UNITS, canPlace } from '../src/core/units.js';
+import { GROUPS, HIDDEN_NOTE, HOW, PAGES, membersOf } from '../src/view/help.js';
+import { fakeScreen } from './fake-screen.mjs';
 
-const NONE = { slot: null, card: null, pad: null, moving: false, over: null, tag: null, special: false, odds: false };
+const NONE = { slot: null, card: null, pad: null, moving: false, fusing: false, over: null, tag: null, special: false, odds: false };
 const RECORD = { stolen: 0, wave: 0, wins: 0 };
-// 假画布：记下写过的字和位置（算上平移和缩放），按字数估宽度
-function setup([w, h], right = w - 8, muteButton = true, friends = null) {
-  const written = [];
-  const images = [];
-  const gradient = { addColorStop() {} };
-  let at = { x: 0, y: 0, k: 1 };
-  const stack = [];
-  const moves = {
-    save: () => stack.push(at), restore: () => { at = stack.pop() || at; },
-    translate: (x, y) => { at = { ...at, x: at.x + x * at.k, y: at.y + y * at.k }; }, scale: (q) => { at = { ...at, k: at.k * q }; },
-  };
-  const g = new Proxy({ font: '20px' }, {
-    get(t, key) {
-      if (key in t) return t[key];
-      if (key in moves) return moves[key];
-      if (key === 'measureText') return (s) => ({ width: [...String(s)].reduce((n, c) => n + (c.charCodeAt(0) > 255 ? 1 : 0.56), 0) * parseFloat(/(\d+)px/.exec(t.font)[1]) });
-      if (key === 'fillText') return (s, x, y) => written.push({ s: String(s), x: at.x + x * at.k, y: at.y + y * at.k, size: parseFloat(/(\d+)px/.exec(t.font)[1]) * at.k, align: t.textAlign });
-      if (key === 'drawImage') return (...a) => images.push(a);
-      if (key.startsWith?.('create')) return () => gradient;
-      return () => {};
-    },
-  });
-  const { project, fit } = createCamera(); // 和游戏里用同一个镜头
-  const scene = {
-    project,
-    hudLayer: () => ({ changed() {}, show() {}, place() {}, dispose() {} }), label() {}, portrait: () => ({}), mugshot: () => ({}),
-  };
-  const platform = { title: '小偷塔防', muteButton, friends, safeArea: () => ({ top: 20, bottom: 8, topRight: right }), createCanvas: (cw, ch) => ({ width: cw, height: ch, getContext: () => g }) };
-  const hud = createHud(platform, scene);
-  const region = hud.resize({ w, h, dpr: 2 });
-  fit({ w, h }, region);
-  const draw = (game, ui = {}) => { written.length = 0; hud.draw(game, { screen: 'play', focus: NONE, grow: 1, message: '', banner: null, records: { easy: RECORD, hard: RECORD, hell: RECORD }, runs: [], rank: null, speed: 1, drag: null, muted: false, music: true, ...ui }); return written; };
-  return { hud, scene, draw, region, written, images, k: w / 720, w, h };
+function setup(size, right = size[0] - 8, muteButton = true, friends = null) {
+  return fakeScreen(size, { title: '小偷塔防', muteButton, friends, safeArea: () => ({ top: 20, bottom: 8, topRight: right }) }, createHud);
 }
 const SCREENS = [[430, 932], [375, 812, 234], [375, 667], [360, 780, 220], [320, 568]];
 // 在屏幕上一格一格地点，找出某个按钮的范围
@@ -230,8 +199,8 @@ test('两个按钮上的字和价签不挤在一起：四位数价格、首次�
   }
 });
 
-test('玩法说明：三页都放得下、不出框、不压到返回；羁绊能点开看每一个', () => {
-  const page = (t, game, help) => t.draw(game, { screen: 'help', help }).map((o) => ({ ...o }));
+test('玩法说明：四页都放得下、不出框、不压到返回；羁绊能点开看每一个', () => {
+  const page = (t, game, help, known = []) => t.draw(game, { screen: 'help', help, known }).map((o) => ({ ...o }));
   const reach = (o) => (o.align === 'center' ? [o.x - wide(o) / 2, o.x + wide(o) / 2] : o.align === 'right' ? [o.x - wide(o), o.x] : [o.x, o.x + wide(o)]);
   for (const [w, h, right] of SCREENS) {
     const t = setup([w, h], right);
@@ -259,12 +228,23 @@ test('玩法说明：三页都放得下、不出框、不压到返回；羁绊�
     const special = page(t, game, { page: 'special', tag: 'thief', from: 'menu' });
     fits(special, '特殊怪');
     for (const o of Object.values(SPECIALS)) assert.ok(special.some((q) => q.s === `对策：${o.tip}`), o.trait);
+    for (const known of [[], HIDDEN_IDS]) for (const id of HIDDEN_IDS) { // 图鉴：合成过的写名字和两个技能，没合成过的只写配方
+      const words = page(t, game, { page: 'hidden', book: id, tag: 'thief', from: 'menu' }, known);
+      fits(words, `隐藏卡 ${UNITS[id].name}`);
+      assert.ok(!words.some((o) => /^[，。、；：」]|「$/.test(o.s)), '标点不放在行首，左引号不放在行尾');
+      const all = words.map((o) => o.s).join('');
+      assert.ok(!/NaN|undefined|[{}]/.test(all), all);
+      for (const other of HIDDEN_IDS) assert.equal(words.some((o) => o.s === UNITS[other].name), known.includes(other), UNITS[other].name);
+      for (const red of UNITS[id].parents) assert.ok(all.includes(UNITS[red].name), '配方一直看得到');
+      for (const skill of [UNITS[id].passive, UNITS[id].active]) assert.equal(all.includes(skill.name), known.includes(id), skill.name);
+    }
     // 点得到
     const hit = (x, y, help) => t.hud.pick({ x: x * t.k, y: y * t.k }, game.state, 'help', NONE, null, help);
     const help = { page: 'synergy', tag: 'thief', from: 'menu' };
     const at = page(t, game, help);
     const click = (s) => { const o = at.find((q) => q.s === s && q.align === 'center'); return hit(o.x, o.y, help); };
     assert.deepEqual(click('特殊怪'), { kind: 'page', page: 'special' });
+    assert.deepEqual(click('隐藏卡'), { kind: 'page', page: 'hidden' });
     for (const [tag, def] of Object.entries(SYNERGIES)) assert.deepEqual(click(def.name), { kind: 'look', tag });
     assert.deepEqual(click('返回'), { kind: 'back' });
     assert.ok(area(t, game, 'help', 'menu', NONE).r < area(t, game, 'rank', 'menu', NONE).l, '选难度画面有入口，不和排行榜重叠');
@@ -274,7 +254,8 @@ test('玩法说明：三页都放得下、不出框、不压到返回；羁绊�
 
 test('玩法说明写的和规则一致；从对局里点开，标出场上凑了几种；第一次开局按钮是“知道了，开始”', () => {
   assert.equal(GROUPS.flatMap(([, tags]) => tags).length, Object.keys(SYNERGIES).length);
-  for (const r of Object.values(RARITY)) assert.ok(HOW.some((o) => o.text.includes(`${r.name} ${r.pop}`)));
+  for (const [id, r] of Object.entries(RARITY)) if (id !== 'hidden') assert.ok(HOW.some((o) => o.text.includes(`${r.name} ${r.pop}`)));
+  assert.ok(PAGES.some(([, title]) => title === '隐藏卡') && HIDDEN_NOTE.includes('融合'));
   const game = createGame(1, 'hard');
   const first = game.state.plan.findIndex((w) => w.special.length) + 1;
   assert.ok(HOW.at(-1).text.includes(`每 ${first} 波`) && game.state.plan[first * 2 - 1].special.length);
@@ -688,6 +669,28 @@ test('选中盗神：写名号、终极形态和说明，按钮是“已满级�
   }
 });
 
+test('盗亦有道：说明写得全；盗神在无尽模式写明还差几个盗圣', () => {
+  for (const [w, h, right] of SCREENS) {
+    const t = setup([w, h], right);
+    const game = createGame(1, 'hell');
+    Object.assign(game.state, { gold: 1e6, popCap: 99, wave: 30 });
+    const put = (pad) => { game.state.hand[0] = 'thief'; game.build(pad, 0); for (let i = 0; i < 4; i++) game.upgrade(pad); };
+    put(5);
+    const words = () => t.draw(game, { focus: { ...NONE, pad: 5 } }).map((o) => o.s);
+    game.state.towers[5].level = 5;
+    assert.ok(words().includes('50 波后加 2 盗圣变身'));
+    game.state.wave = 51;
+    assert.ok(words().includes('还差 2 个盗圣变身'));
+    put(6);
+    assert.ok(words().includes('还差 1 个盗圣变身'));
+    game.state.towers[5].level = 6;
+    const last = words();
+    assert.ok(last.includes('盗亦有道') && last.includes('终极形态') && last.includes('已满级'));
+    const text = last.join('');
+    for (const part of ['最多打 8 个怪', '偷到 3 倍', '3% 的伤害', '全队攻击 +30%']) assert.ok(text.includes(part), `${w}x${h} 说明被截断：${part}`);
+  }
+});
+
 test('升级提示写明射程 +10%，最宽的情况也不出说明板', () => {
   for (const [w, h, right] of SCREENS) {
     const t = setup([w, h], right);
@@ -707,5 +710,100 @@ test('升级提示写明射程 +10%，最宽的情况也不出说明板', () => 
       }
       game.sell(pad);
     }
+  }
+});
+
+test('满级红卡头顶有“融合”按钮：缺另一张就写明；场上能融合的都标出来，挑另一张时写合成什么', () => {
+  for (const [w, h, right] of SCREENS) for (const [map, { pads }] of Object.entries(MAPS)) {
+    const t = setup([w, h], right);
+    const game = createGame(1, 'easy', map);
+    Object.assign(game.state, { gold: 1e6, popCap: 99 });
+    const put = (pad, id) => { game.state.hand[0] = id; assert.ok(game.build(pad, 0).ok); game.upgrade(pad); game.upgrade(pad); };
+    put(0, 'king');
+    const words = (focus, ui) => t.draw(game, { focus: { ...NONE, ...focus }, ...ui }).map((o) => o.s);
+    assert.ok(words({ pad: 0 }).includes('缺满级红卡'));
+    put(1, 'meteor');
+    pads.forEach((p, pad) => { // 每个石台上按钮都点得到
+      if (pad > 1) { game.state.towers[pad] = game.state.towers[pad - 1]; game.state.towers[pad - 1] = null; }
+      const focus = { ...NONE, pad: pad || 0 };
+      const list = t.draw(game, { focus });
+      const button = list.find((o) => o.s === '融合');
+      assert.ok(button && list.some((o) => o.s === '出隐藏卡'), `${w}x${h} ${map} 石台 ${pad}`);
+      assert.equal(t.hud.pick({ x: button.x * t.k, y: button.y * t.k }, game.state, 'play', focus)?.kind, 'fuse');
+    });
+    const last = pads.length - 1;
+    const labels = [];
+    t.scene.label = (list) => labels.push(...(Array.isArray(list) ? list : []));
+    words({});
+    assert.deepEqual(labels.filter((o) => o.text === '可融合').map((o) => o.pad).sort((a, b) => a - b), [0, last]);
+    labels.length = 0;
+    words({ pad: 0, fusing: true }, { known: [] });
+    assert.deepEqual(labels.map((o) => [o.pad, o.text]), [[last, '？？？']]);
+    labels.length = 0;
+    words({ pad: 0, fusing: true }, { known: ['sunking'] });
+    assert.deepEqual(labels.map((o) => o.text), ['烈日战王']);
+  }
+});
+
+test('点隐藏卡：说明板写两个技能、打倒几个、再打倒几个会怎样，字都在板子里', () => {
+  for (const [w, h, right] of SCREENS) {
+    const t = setup([w, h], right);
+    for (const id of HIDDEN_IDS) for (const kills of [0, 137, 4321]) {
+      const game = createGame(1);
+      Object.assign(game.state, { gold: 1e6, popCap: 99 });
+      UNITS[id].parents.forEach((red, i) => { game.state.hand[0] = red; game.build(5 + i, 0); game.upgrade(5 + i); game.upgrade(5 + i); });
+      game.fuse(5, 6);
+      for (let i = 0; i < 5; i++) game.update(0.25);
+      game.state.towers[5].kills = kills;
+      const list = t.draw(game, { focus: { ...NONE, pad: 5 } });
+      const all = list.map((o) => o.s).join('|');
+      for (const s of [UNITS[id].name, UNITS[id].passive.name, UNITS[id].active.name, '成长', `+${kills * GROW.each}%`, `打倒 ${kills} 个`]) assert.ok(all.includes(s), `${UNITS[id].name} 少了 ${s}`);
+      assert.ok(!/NaN|undefined|[{}]/.test(all), all);
+      for (const o of list) if (o.align === 'left') assert.ok(o.x + wide(o) <= 712, `${w}x${h} ${o.s} 出框`);
+    }
+  }
+});
+
+test('首页“继续上一局”：写明难度、波次和金币，不压住标题和选地图；没有存档就不出现', () => {
+  const half = { mode: 'hell', wave: 137, stolen: 1234567 };
+  for (const [w, h, right] of SCREENS) {
+    const t = fakeScreen([w, h], { title: '小偷塔防', muteButton: true, friends: null, safeArea: () => ({ top: 20, bottom: 8, topRight: right ?? w - 8 }), saveRun() {} }, createHud);
+    const game = createGame(1);
+    const records = { easy: RECORD, hard: RECORD, hell: RECORD };
+    const home = t.draw(game, { screen: 'menu', records, half });
+    const words = home.map((o) => o.s);
+    assert.ok(words.includes('继续上一局') && words.some((s) => s.includes('无尽模式') && s.includes('第 137 波')), `${w}x${h}`);
+    const { goon, place, mode } = areas(t, game, ['goon', 'place', 'mode'], 'menu', NONE);
+    assert.ok(goon && goon.r - goon.l > w * 0.85, `${w}x${h} 按钮够大`);
+    assert.ok(goon.b < place.t && place.b < mode.t, `${w}x${h} 不和选地图叠在一起`);
+    const slogan = home.find((o) => o.s === '智取怪物金币，守住宝库');
+    assert.ok(slogan.y * (w / 720) < goon.t - 4, `${w}x${h} 标题下面那行 ${slogan.y * (w / 720)} 和按钮 ${goon.t}`);
+    t.draw(game, { screen: 'ask', records, half, asking: 'easy' });
+    const box = areas(t, game, ['goon', 'fresh', 'cancel'], 'ask', NONE);
+    assert.ok(box.goon.b < box.fresh.t && box.cancel);
+    assert.ok(!t.draw(game, { screen: 'menu', records }).some((o) => o.s === '继续上一局'));
+    assert.equal(area(t, game, 'goon', 'menu', NONE), null);
+  }
+});
+
+test('切出去回来：写明已经自动暂停、进度存好了；倒数写 3、2、1', () => {
+  const t = fakeScreen([375, 812], { title: '小偷塔防', muteButton: true, friends: null, safeArea: () => ({ top: 20, bottom: 8, topRight: 234 }), saveRun() {} }, createHud);
+  const game = createGame(1, 'hard');
+  game.state.wave = 7;
+  const words = (ui) => t.draw(game, ui).map((o) => o.s);
+  const back = words({ screen: 'pause', away: true });
+  assert.ok(back.includes('已自动暂停') && back.some((s) => s.startsWith('进度存好了')) && back.includes('存档，回首页'));
+  assert.ok(words({ screen: 'pause' }).includes('暂停'));
+  const big = (ready) => t.draw(game, { screen: 'play', ready }).filter((o) => o.size > 120).map((o) => o.s);
+  assert.deepEqual([2.9, 1.5, 0.2, 0].map(big), [['3'], ['2'], ['1'], []]);
+  for (const [w, h, right] of SCREENS) for (const map of Object.keys(MAPS)) { // 不和中间的提示叠在一起，也不压到顶栏和两个大按钮
+    const s = fakeScreen([w, h], { title: '小偷塔防', muteButton: true, friends: null, safeArea: () => ({ top: 20, bottom: 8, topRight: right ?? w - 8 }), saveRun() {} }, createHud, map);
+    const g = createGame(1, 'hard', map);
+    const list = s.draw(g, { screen: 'play', ready: 2.5, clock: 5, message: { text: '金币不够', at: 1 } });
+    const [n, note] = [list.find((o) => o.size > 120), list.find((o) => o.s === '金币不够')];
+    assert.ok(n && note, `${map} ${w}x${h}`);
+    assert.ok(Math.abs(n.y - note.y) > 120 + 40, `${map} ${w}x${h} 数字 ${n.y} 提示 ${note.y}`);
+    const refresh = area(s, g, 'refresh', 'play', NONE);
+    assert.ok(n.y + 110 < refresh.t / s.k && n.y - 110 > 90, `${map} ${w}x${h} 数字 ${n.y} 按钮 ${refresh.t / s.k}`);
   }
 });

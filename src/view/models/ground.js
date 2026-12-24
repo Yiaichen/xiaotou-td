@@ -5,8 +5,7 @@ import {
 } from '../../../vendor/three/three.module.js';
 import { GRAIN_MAP, SUN } from '../actors.js';
 
-export const AREA = { w: 13, d: 20, z: -0.5 }; // 贴图盖住的范围，中心在 (0, z)
-const DENSITY = 98; // 每 1 格多少像素，比手机屏幕略细
+export const AREA = { w: 13, d: 20, z: -0.5, density: 98 }; // 贴图盖住的范围，中心在 (0, z)；density 是每 1 格多少像素，比手机屏幕略细
 
 const TOOLS = `
 float hash(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
@@ -296,7 +295,7 @@ void main() {
   for (int i = 0; i < BLOBS; i++) dim *= 1.0 - uBlob[i].w * smoothstep(1.0, 0.25, distance(p, uBlob[i].xy + vec2(0.12, -0.1) * uBlob[i].z) / max(uBlob[i].z, 0.001));
   col *= mix(vec3(0.72, 0.80, 0.95), vec3(1.0), dim) * dim;
   for (int i = 0; i < GLOWS; i++) if (uGlow[i].z > 0.0) { float g = bell(distance(p, uGlow[i].xy), uGlow[i].z); col = mix(col, col * vec3(1.65, 1.22, 0.72) + vec3(0.09, 0.045, 0.0), g * SHINE); }
-  vec2 far = vec2(max(0.0, abs(p.x) - 4.3) / 2.2, max(0.0, max(-7.6 - p.y, p.y - 7.4)) / 2.6);
+  vec2 far = vec2(max(0.0, abs(p.x) - 4.3) / 2.2, max(0.0, max(FAR.x - p.y, p.y - FAR.y)) / 2.6);
   col = mix(col, FADE, clamp(length(far), 0.0, 1.0));
   float w = WATER == 1 ? shore(p) : 1.0;
   gl_FragColor = vec4(clamp(col, 0.0, 1.0), w > 0.0 ? 1.0 : 0.85 * (1.0 - clamp(-w / 0.42, 0.0, 1.0)));
@@ -306,7 +305,8 @@ const rgb = (hex) => { const c = new Color(hex).convertLinearToSRGB(); return [c
 const glsl = (hex) => `vec3(${rgb(hex).map((v) => v.toFixed(3)).join(',')})`;
 
 // 把一张地图烘成贴图。look：风格的参数；blobs：景物脚下的阴影
-export function bakeGround(renderer, map, look, blobs) {
+// area：见 AREA，平台可以另给一份
+export function bakeGround(renderer, map, look, blobs, area = AREA) {
   const { style, flow = [], pools = [], glows = [], shine = 1, heart = [99, 99], fade, shade = 0.62, water = false } = look.ground;
   const segs = [];
   for (const route of map.routes) {
@@ -330,24 +330,24 @@ export function bakeGround(renderer, map, look, blobs) {
   const count = { SEGS: 'uSeg', PADS: 'uPad', BLOBS: 'uBlob', FLOWS: 'uFlow', POOLS: 'uPool', GLOWS: 'uGlow' };
   const material = new ShaderMaterial({
     uniforms, blending: NoBlending, depthTest: false, depthWrite: false,
-    defines: { ...Object.fromEntries(Object.entries(count).map(([k, name]) => [k, parts[name].length])), SHADE: shade.toFixed(2), SHINE: shine.toFixed(2), WATER: water ? 1 : 0, FADE: glsl(fade) },
+    defines: { ...Object.fromEntries(Object.entries(count).map(([k, name]) => [k, parts[name].length])), SHADE: shade.toFixed(2), SHINE: shine.toFixed(2), WATER: water ? 1 : 0, FADE: glsl(fade), FAR: `vec2(${(area.z - area.d / 2 + 2.9).toFixed(2)}, ${(area.z + area.d / 2 - 2.1).toFixed(2)})` },
     vertexShader: `varying vec2 vP; void main() { vP = vec2(position.x, -position.y); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
     fragmentShader: BAKE(style),
   });
-  const [w, h] = [Math.round(AREA.w * DENSITY / 4) * 4, Math.round(AREA.d * DENSITY / 4) * 4];
+  const [w, h] = [Math.round(area.w * area.density / 4) * 4, Math.round(area.d * area.density / 4) * 4];
   const target = new WebGLRenderTarget(w, h, { depthBuffer: false, generateMipmaps: true, minFilter: LinearMipmapLinearFilter, magFilter: LinearFilter });
   target.texture.anisotropy = 4;
   const scene = new Scene();
-  const camera = new OrthographicCamera(-AREA.w / 2, AREA.w / 2, AREA.d / 2 - AREA.z, -AREA.d / 2 - AREA.z, -1, 1);
+  const camera = new OrthographicCamera(-area.w / 2, area.w / 2, area.d / 2 - area.z, -area.d / 2 - area.z, -1, 1);
   const STRIPS = 10; // 分成几条画，慢的手机不会因为一次画太久被系统打断
-  const quad = new Mesh(new PlaneGeometry(AREA.w, AREA.d / STRIPS), material);
+  const quad = new Mesh(new PlaneGeometry(area.w, area.d / STRIPS), material);
   scene.add(quad);
   const { autoClear } = renderer;
   renderer.autoClear = false;
   renderer.setRenderTarget(target);
   for (let i = 0; i < STRIPS; i++) {
     quad.geometry.dispose();
-    quad.geometry = new PlaneGeometry(AREA.w, AREA.d / STRIPS).translate(0, AREA.d / 2 - AREA.z - AREA.d / STRIPS * (i + 0.5), 0);
+    quad.geometry = new PlaneGeometry(area.w, area.d / STRIPS).translate(0, area.d / 2 - area.z - area.d / STRIPS * (i + 0.5), 0);
     target.texture.generateMipmaps = i === STRIPS - 1;
     renderer.render(scene, camera);
   }
@@ -359,7 +359,7 @@ export function bakeGround(renderer, map, look, blobs) {
 }
 
 // 贴在场景里的地面。水面、云影每帧在这里动，其余都是贴图里现成的
-export function createGround(target, look) {
+export function createGround(target, look, area = AREA) {
   const { shallow = 0x7fd8d8, deep = 0x2a86b0, cloud = 0.16, drift = [0.05, -0.1] } = look.ground;
   const uTime = { value: 0 };
   const material = new MeshLambertMaterial({ map: target.texture });
@@ -383,7 +383,7 @@ export function createGround(target, look) {
         diffuseColor.rgb *= 1.0 - uCloud * smoothstep(0.5, 0.64, texture2D(uGrain, vXZ * 0.03 + uTime * vec2(0.006, 0.002)).g);`);
   };
   material.customProgramCacheKey = () => 'ground';
-  const mesh = new Mesh(new PlaneGeometry(AREA.w, AREA.d).rotateX(-Math.PI / 2).translate(0, 0, AREA.z), material);
+  const mesh = new Mesh(new PlaneGeometry(area.w, area.d).rotateX(-Math.PI / 2).translate(0, 0, area.z), material);
   mesh.receiveShadow = true;
   return { mesh, tick(time) { uTime.value = time; }, dispose() { mesh.geometry.dispose(); material.dispose(); target.dispose(); } };
 }

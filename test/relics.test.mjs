@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { createGame } from '../src/core/game.js';
 import { FIRST_MAP, MAPS, pointAt } from '../src/core/maps.js';
 import { ENEMIES, RELICS, RULES, relicDesc } from '../src/core/config.js';
-import { FUSED, UNITS, describeSkill, nameAt } from '../src/core/units.js';
+import { FUSED, HONOR, UNITS, describeSkill, nameAt, rangeAt } from '../src/core/units.js';
 import { createCues, SOUNDS } from '../src/sounds.js';
 
 const near = (a, b, note) => assert.ok(Math.abs(a - b) < 1e-6 * Math.max(1, Math.abs(b)), `${note || ''} ${a} 应该是 ${b}`);
@@ -25,8 +25,8 @@ function put(g, pad, id, level = 0) {
   return g.state.towers[pad];
 }
 // 只出指定的怪，不会自己开下一波
-function field(groups, { relics = [], wave = 1, seed = 3 } = {}) {
-  const g = take(createGame(seed), ...relics);
+function field(groups, { relics = [], wave = 1, seed = 3, mode } = {}) {
+  const g = take(createGame(seed, mode), ...relics);
   Object.assign(g.state, { wave: wave - 1, waveTimer: 0, relicTaken: 99, lives: 100 });
   g.state.plan[wave - 1] = { special: [], groups };
   return g;
@@ -433,4 +433,112 @@ test('盗神的说明和实际数值一致', () => {
   assert.ok(!describeSkill('thief', 4).includes('%'));
   const cues = createCues();
   for (const type of ['fusing', 'fuse']) for (const { name } of cues({ type }, 0)) assert.ok(SOUNDS[name], name);
+});
+
+// ---- 盗亦有道 ----
+// 无尽模式第 wave 波，5 号石台是盗神，旁边 saints 个盗圣
+function late(saints, { wave = HONOR.after + 1, groups = [['ogre', 1, 1]], relics = [] } = {}) {
+  const g = field(groups, { wave, relics, mode: 'hell' });
+  put(g, 5, 'thief', 4).level = FUSED.level;
+  [4, 6].slice(0, saints).forEach((pad) => put(g, pad, 'thief', 4));
+  return g;
+}
+const nextWave = (g) => { g.state.plan[g.state.wave] = { special: [], groups: [['ogre', 1, 1]] }; g.state.waveTimer = 0; };
+
+test('盗亦有道：第 50 波还不合，一到第 51 波，盗神和两个盗圣自动合成，站在盗神的位置', () => {
+  const g = late(2, { wave: 50 });
+  assert.equal(run(g, 2).filter((e) => e.type === 'fusing').length, 0);
+  assert.equal(g.state.wave, 50);
+  assert.deepEqual(thieves(g), ['4:4', '5:5', '6:4']);
+  const spent = [4, 5, 6].reduce((n, pad) => n + g.state.towers[pad].spent, 0);
+  g.state.towers[4].dealt = 900; // 盗圣打得再多，也还是站在盗神的位置
+  nextWave(g);
+  const events = run(g, 1.2);
+  assert.equal(g.state.wave, 51);
+  assert.deepEqual(thieves(g), ['5:6']);
+  assert.equal(g.state.towers[5].spent, spent, '卖价按三个的本钱算');
+  assert.ok(g.state.towers[5].dealt >= 900);
+  assert.equal(g.popUsed(), 1);
+  assert.deepEqual(events.filter((e) => ['fusing', 'fuse'].includes(e.type)).map((e) => [e.type, e.pad, e.level, [...e.from].sort()]), [['fusing', 5, 6, [4, 6]], ['fuse', 5, 6, [4, 6]]]);
+  assert.equal(nameAt('thief', HONOR.level), '盗亦有道');
+  assert.equal(g.upgradePrice(5), null);
+});
+
+test('盗亦有道：盗圣不够就等，第二个盗圣升满时马上合成；没有盗神不合成', () => {
+  const g = late(1);
+  put(g, 6, 'thief', 3);
+  run(g, 1.5);
+  assert.deepEqual(thieves(g), ['4:4', '5:5', '6:3']);
+  assert.ok(g.upgrade(6).ok);
+  run(g, 1.2);
+  assert.deepEqual(thieves(g), ['5:6']);
+  const plain = field([['ogre', 1, 1]], { wave: 60, mode: 'hell' });
+  for (const pad of [4, 5, 6]) put(plain, pad, 'thief', 4);
+  run(plain, 2);
+  assert.deepEqual(thieves(plain), ['4:4', '5:4', '6:4']);
+});
+
+test('盗亦有道：合成的一瞬间卖掉一个就不合了；合成以后还能再造两个小偷，不会再合', () => {
+  const g = late(2);
+  run(g, 0.3);
+  assert.ok(g.sell(6).ok);
+  run(g, 1.2);
+  assert.deepEqual(thieves(g), ['4:4', '5:5']);
+  put(g, 6, 'thief', 4);
+  run(g, 1.2);
+  assert.deepEqual(thieves(g), ['5:6']);
+  take(g, 'fusion');
+  put(g, 4, 'thief', 4); put(g, 6, 'thief', 4);
+  g.state.hand[0] = 'thief';
+  assert.ok(!g.build(7, 0).ok);
+  run(g, 1.5);
+  assert.deepEqual(thieves(g), ['4:4', '5:6', '6:4']);
+});
+
+test('盗亦有道：全队攻击 +30%，射程比 1 级多 60%，卖掉就没有了', () => {
+  const g = late(0);
+  put(g, 9, 'archer');
+  step(g);
+  const before = g.state.towers[9].s.atk;
+  g.state.towers[5].level = HONOR.level;
+  put(g, 10, 'archer'); // 场上有变化，重新算一遍数值
+  step(g);
+  near(g.state.towers[9].s.atk / before, 1 + HONOR.team / 100, '弓箭手的攻击');
+  near(rangeAt('thief', HONOR.level) / rangeAt('thief', 0), 1.6, '射程');
+  assert.ok(g.sell(5).ok);
+  step(g);
+  near(g.state.towers[9].s.atk, before, '卖掉以后');
+});
+
+test('盗亦有道：一次最多打八个怪，每个三枚；偷到的金币三倍；每枚追加持有金币 3% 的伤害', () => {
+  const g = field([['ogre', 14, 0.12]], { wave: 14 });
+  put(g, 5, 'thief', 4).level = HONOR.level;
+  const known = new Set();
+  const aimed = new Map();
+  const events = run(g, 20, () => {
+    for (const e of g.state.enemies) if (!e.tough) { e.tough = true; e.hp = e.maxHp *= 1e4; }
+    for (const s of g.state.shots) if (!known.has(s.id)) { known.add(s.id); const n = g.state.towers[5].count; const one = aimed.get(n) || aimed.set(n, new Map()).get(n); one.set(s.target.id, (one.get(s.target.id) || 0) + 1); }
+  });
+  const full = [...aimed.values()].slice(0, -1);
+  assert.equal(Math.max(...full.map((m) => m.size)), HONOR.targets);
+  for (const m of full) for (const n of m.values()) assert.equal(n, HONOR.coins);
+  assert.equal(events.find((e) => e.type === 'steal').gold, UNITS.thief.skill.v[HONOR.level] * HONOR.gold);
+  const first = (gold) => {
+    const one = field([['ogre', 1, 1]], { wave: 12 });
+    put(one, 5, 'thief', 4).level = HONOR.level;
+    one.state.gold = gold;
+    let lost = 0;
+    run(one, 14, () => { const e = one.state.enemies[0]; if (e && !e.tough) { e.tough = true; e.hp = e.maxHp *= 1e3; } if (!lost && e && e.hp < e.maxHp) lost = e.maxHp - e.hp; if (!lost) one.state.gold = gold; });
+    return lost;
+  };
+  const hits = (first(2000) - first(0)) / (2000 * HONOR.wealth / 100 * (1 - ENEMIES.ogre.armor / 100));
+  assert.ok(Math.abs(hits - Math.round(hits)) < 1e-6 && hits > 0.5, `追加的伤害是每枚 ${HONOR.wealth}%：${hits}`);
+});
+
+test('盗亦有道的说明和实际数值一致，基础攻击是盗神加两个盗圣之和', () => {
+  const text = describeSkill('thief', HONOR.level);
+  for (const part of [`${HONOR.targets} 个怪`, `${HONOR.coins} 枚金币`, `${HONOR.gold} 倍`, `${HONOR.wealth}% 的伤害`, `全队攻击 +${HONOR.team}%`]) assert.ok(text.includes(part), part);
+  assert.notEqual(text, describeSkill('thief', FUSED.level));
+  const { power } = UNITS.thief;
+  near(power[HONOR.level], power[FUSED.level] + power[4] * HONOR.saints);
 });

@@ -33,7 +33,8 @@ const scene = new Scene();
 
 function meshes(parts) {
   const group = new Group();
-  for (const { geometry, paint, matrix } of parts) {
+  for (const { make, paint, matrix } of parts) {
+    const geometry = make();
     const p = geometry.attributes.position;
     geometry.computeBoundingBox();
     const { min, max } = geometry.boundingBox;
@@ -119,7 +120,11 @@ renderer.setRenderTarget(null);
 renderer.clear();
 renderer.render(develop.s, flat);
 
+if (window.LOGO.bare) document.body.textContent = glCanvas.toDataURL('image/png'); // 封面只要透明底的人物
+else compose();
+
 // ---- 合成 ----
+function compose() {
 const out = create(SIZE, SIZE);
 const g = out.getContext('2d');
 const u = SIZE / 1024;
@@ -167,3 +172,4 @@ const f = final.getContext('2d');
 f.imageSmoothingQuality = 'high';
 f.drawImage(out, 0, 0, 1024, 1024);
 document.body.textContent = final.toDataURL('image/png');
+}

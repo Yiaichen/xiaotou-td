@@ -1,6 +1,6 @@
 {
   "name": "thief-td",
-  "version": "0.2.7",
+  "version": "0.2.10",
   "private": true,
   "type": "module",
   "scripts": {
@@ -10,6 +10,7 @@
     "perf": "node --jitless tools/perf.mjs",
     "sounds": "node tools/sounds.mjs",
     "logo": "node tools/logo.mjs",
+    "cover": "node tools/cover.mjs",
     "serve": "python3 -m http.server 5178 --directory dist"
   }
 }

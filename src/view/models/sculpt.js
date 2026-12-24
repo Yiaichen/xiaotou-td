@@ -283,7 +283,7 @@ export class Sculpt {
   }
   torus(r, tube, paint, p, o = {}) {
     const thick = this.real(tube);
-    const [sides, seg] = [thick < 0.018 ? 3 : thick < 0.03 ? 4 : this.n(7), this.fine(18, r, 7)];
+    const [sides, seg] = [thick < 0.018 ? 3 : thick < 0.03 ? 4 : this.n(7), this.fine(o.seg || 18, r, 7)];
     return this.add(() => new TorusGeometry(r, tube, sides, seg, o.arc || Math.PI * 2), paint, p, o);
   }
   limb(points, radii, paint, o = {}) {

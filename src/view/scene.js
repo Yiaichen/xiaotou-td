@@ -6,7 +6,7 @@ import {
 } from '../../vendor/three/three.module.js';
 import { SPECIALS } from '../core/config.js';
 import { FIRST_MAP, MOST_PADS } from '../core/maps.js';
-import { UNITS, canPlace, isFused, maxLevel, rangeAt } from '../core/units.js';
+import { UNITS, canPlace, isFused, isHidden, isHonor, maxLevel, partnersOf, rangeAt } from '../core/units.js';
 import { MANA } from '../core/game.js';
 import { Batch, flush, SHADOWS, SUN } from './actors.js';
 import { createCamera } from './camera.js';
@@ -54,7 +54,7 @@ export function createScene(platform, map = FIRST_MAP) {
   const { camera, project, fit } = createCamera();
 
   // ---- 地图 ----
-  const stage = createStage(renderer, scene, { hemi, sun }, platform.createCanvas);
+  const stage = createStage(renderer, scene, { hemi, sun }, platform.createCanvas, platform.ground);
   stage.use(map);
   let { pads } = stage.map; // 石台的位置
   // 宝箱单独一层：先把战场压暗，再画宝箱
@@ -188,8 +188,9 @@ export function createScene(platform, map = FIRST_MAP) {
       batchFor(`${t.type}:${t.level}`, MOST_PADS).push({ x, y: 0.1 + (1 - Math.min(1, drop)) * 1.6 + pop * 1.2 + leap, z, turn: u.turn + u.morph ** 2 * 6.283, scale: scale * breath * (1 - squash) * Math.min(1.05, drop + 0.15), wide: scale * (1 + squash) * Math.min(1.05, drop + 0.15), hit: Math.sin(u.punch * Math.PI * 0.9), time: clock + u.seed, tint });
       if (def.skill.active) bar(x, 0.05, z + 0.62, 0.62, t.mana / MANA, t.mana >= MANA * 0.98 ? 0x9fe8ff : 0x3f8cff, 0.065);
       if (isFused(t)) fx.wings({ x, y: 0.1 + pop * 1.2 + leap, z, turn: u.turn + u.morph ** 2 * 6.283, scale, time: clock + u.seed }, dt);
-      if (isFused(t) && Math.random() < dt * 8) fx.sparkle({ x: x + (Math.random() - 0.5) * 1.1, y: 0.2 + Math.random() * 1.3, z: z + (Math.random() - 0.5) * 0.6 }, Math.random() > 0.3 ? 0xffc83a : 0xff5a7a, 0.24);
-      if (top && Math.random() < dt * 4) fx.sparkle({ x: x + (Math.random() - 0.5) * 0.9, y: 0.15, z: z + (Math.random() - 0.5) * 0.8 }, AURA[def.faction], 0.2);
+      if (isFused(t) && Math.random() < dt * 8) fx.sparkle({ x: x + (Math.random() - 0.5) * 1.1, y: 0.2 + Math.random() * 1.3, z: z + (Math.random() - 0.5) * 0.6 }, Math.random() > 0.3 ? 0xffc83a : isHonor(t) ? 0x4affc0 : 0xff5a7a, 0.24);
+      if (top && Math.random() < dt * 4) fx.sparkle({ x: x + (Math.random() - 0.5) * 0.9, y: 0.15, z: z + (Math.random() - 0.5) * 0.8 }, AURA[def.factions[Math.random() > 0.5 ? def.factions.length - 1 : 0]], 0.2);
+      if (isHidden(t.type)) fx.halo({ x, y: 0.1 + leap, z, scale, time: clock + u.seed, unit: t.type, kills: t.kills });
       if ((def.rarity === 'red' || def.rarity === 'gold') && Math.random() < dt * (def.rarity === 'red' ? 5 : 2.5)) fx.sparkle({ x: x + (Math.random() - 0.5) * 0.8, y: 0.2, z: z + (Math.random() - 0.5) * 0.7 }, def.rarity === 'red' ? 0xff5a4a : 0xffc83a, 0.16);
     });
   }
@@ -213,7 +214,7 @@ export function createScene(platform, map = FIRST_MAP) {
       let tint;
       if (s.flash > 0) tint = [1, 1, 1, 0.55];
       else if (s.dodge > 0.1) tint = [0.75, 0.45, 1.3, 0.75 * s.dodge];
-      else if (stuck) tint = [0.5, 0.85, 1.15, 0.72];
+      else if (stuck) tint = e.held === 'vine' ? [0.6, 1.1, 0.5, 0.4] : [0.5, 0.85, 1.15, 0.72];
       else if (e.burnT > 0) tint = [1.15, 0.45, 0.15, 0.32 + Math.sin(clock * 14 + e.id) * 0.1];
       else if (e.poisonT > 0) tint = [0.45, 1, 0.25, 0.42];
       else if (e.slowT > 0) tint = [0.5, 0.8, 1.1, 0.42];
@@ -226,7 +227,7 @@ export function createScene(platform, map = FIRST_MAP) {
       if (e.shield > 0) { s.block = Math.max(0, (s.block || 0) - dt * 5); bubbles.push(s.x, 0.56 * k, s.z, 0.68 * k * (1 + s.block * 0.12), 0.45 + 0.55 * e.shield / e.shieldMax + s.block * 1.4); }
       if (e.regen && e.hp < e.maxHp && e.burnT <= 0 && e.poisonT <= 0 && Math.random() < dt * 8) fx.sparkle({ x: s.x + (Math.random() - 0.5) * 0.5, y: 0.2, z: s.z + (Math.random() - 0.5) * 0.4 }, 0x7dff6a, 0.24);
       if ((e.type === 'hare' || e.trait === 'hare') && !stuck && k > 0.5 && Math.random() < dt * (e.trait ? 9 : 22)) fx.streak({ x: s.x - e.dx * 0.25, y: 0.2 + Math.random() * 0.5, z: s.z - e.dz * 0.25 }, e, 0x9af6e6);
-      if (stuck) frozen.push({ x: s.x, y: 0, z: s.z, scale: BAR[e.type][1] * s.size - 0.1, time: clock });
+      if (stuck && e.held !== 'vine') frozen.push({ x: s.x, y: 0, z: s.z, scale: BAR[e.type][1] * s.size - 0.1, time: clock });
       if (e.burnT > 0 && Math.random() < dt * 9) fx.sparkle({ x: s.x, y: 0.4 * k, z: s.z }, 0xff7a2a, 0.3);
       if (e.poisonT > 0 && Math.random() < dt * 5) fx.sparkle({ x: s.x, y: 0.6 * k, z: s.z }, 0x7be03a, 0.2);
       if (grown > 0.5 && (e.type !== 'boss' || e.small) && (e.hp < e.maxHp || e.elite)) bar(s.x, BAR[e.type][1] * s.size, s.z, BAR[e.type][0] * s.size, e.hp / e.maxHp, e.elite ? 0xff8a2a : 0xf0483a, e.elite ? 0.15 : 0.085);
@@ -295,7 +296,7 @@ export function createScene(platform, map = FIRST_MAP) {
       corpses = [];
       fx.clear();
     },
-    // focus：{ card: 单位 id, pad: 选中的单位位置, moving: 正给它挑新位置, over: 卡或单位拖到了哪个石台上 }
+    // focus：{ card: 单位 id, pad: 选中的单位位置, moving: 正给它挑新位置, fusing: 正挑和它融合的另一张, over: 卡或单位拖到了哪个石台上, only: 只有这几个石台亮圈，不填就是全部 }
     render(state, dt, focus) {
       clock += dt;
       shake = Math.max(0, shake - dt);
@@ -316,10 +317,11 @@ export function createScene(platform, map = FIRST_MAP) {
       const ring = chosen && chosen.s ? { at: over ?? focus.pad, r: chosen.s.range } : over !== null ? { at: over, r: rangeAt(focus.card, state.towers[over]?.type === focus.card ? Math.min(maxLevel(focus.card), state.towers[over].level + 1) : 0) } : null; // 拖到同名单位上是升级，画升级后的射程
       fx.range(ring && { x: pads[ring.at][0], z: pads[ring.at][1] }, ring?.r);
       fx.update(state.phase === 'play' ? dt : dt * 0.5, state, clock);
+      const mates = focus.fusing ? partnersOf(state.towers, focus.pad) : [];
       padMarks.forEach((m, i) => {
         const t = state.towers[i];
-        m.visible = i < pads.length && (focus.moving ? !t : !!focus.card && canPlace(state.towers, focus.card, i)); // 黄圈能上阵、能移过去，绿圈能升级
-        m.material.color.set(t ? 0x6aff7a : 0xffd23f);
+        m.visible = i < pads.length && (!focus.only || focus.only.includes(i)) && (focus.fusing ? mates.includes(i) : focus.moving ? !t : !!focus.card && canPlace(state.towers, focus.card, i)); // 黄圈能上阵、能移过去，绿圈能升级，紫圈能融合
+        m.material.color.set(focus.fusing ? 0xf07bff : t ? 0x6aff7a : 0xffd23f);
         m.material.opacity = i === over ? 1 : (t ? 0.5 : 0.75) + Math.sin(clock * 6) * 0.2;
         m.scale.setScalar(i === over ? 1.35 : 1);
       });
@@ -328,8 +330,10 @@ export function createScene(platform, map = FIRST_MAP) {
       renderer.shadowMap.needsUpdate = (frames += 1) % 2 === 0; // 影子隔帧更新
       renderer.render(scene, camera);
       if (state.phase === 'relic') {
-        dim.opacity = Math.min(0.55, dim.opacity + dt * 2.5);
-        renderer.render(dimScene, hudCamera);
+        if (!platform.inline) { // 抖音不许用整屏的遮罩
+          dim.opacity = Math.min(0.55, dim.opacity + dt * 2.5);
+          renderer.render(dimScene, hudCamera);
+        }
         renderer.clearDepth();
         renderer.render(chestScene, camera);
       } else dim.opacity = 0;

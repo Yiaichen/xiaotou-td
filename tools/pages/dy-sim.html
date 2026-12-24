@@ -1,0 +1,51 @@
+<!doctype html>
+<!-- 用假的 dy 跑抖音版，窗口开成 390×844 看详情页、390×761 看信息流。安全区是从抖音小站的模拟器里量来的。
+     ?scene=detail 直接进详情页，?areas=1 画出安全区和要避开的地方。window.td 是正在跑的游戏，td.go('detail') 切场景。不代替抖音小站CLI的模拟器和真机。 -->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>抖音版自检</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#222}canvas{display:block;width:100%;height:100%}.area{position:absolute;pointer-events:none;box-sizing:border-box;border:1px dashed #fff}.avoid{border-color:#f44;background:#f443}</style>
+<base href="/douyin/">
+</head>
+<body><canvas id="game"></canvas>
+<script type="module">
+const query = new URLSearchParams(location.search);
+let scene = query.get('scene') || 'feed';
+let onLife = null;
+let onArea = null;
+const area = () => {
+  const [w, h] = [innerWidth, innerHeight];
+  return scene === 'detail'
+    ? { safeArea: { left: 20, top: 108, right: w - 20, bottom: h - 30 }, avoidAreas: [] }
+    : { safeArea: { left: 12, top: 116, right: w - 12, bottom: h - 141 }, avoidAreas: [{ left: w - 61, top: h - 405, right: w, bottom: h - 103 }] };
+};
+function outline() {
+  document.querySelectorAll('.area').forEach((el) => el.remove());
+  if (!query.get('areas')) return;
+  const { safeArea, avoidAreas } = area();
+  const corner = scene === 'detail' ? [{ left: innerWidth - 52, top: innerHeight - 82, right: innerWidth, bottom: innerHeight }] : [];
+  for (const [r, kind] of [[safeArea, ''], ...[...avoidAreas, ...corner].map((a) => [a, 'avoid'])]) {
+    const el = document.body.appendChild(document.createElement('div'));
+    el.className = `area ${kind}`;
+    el.style.cssText = `left:${r.left}px;top:${r.top}px;width:${r.right - r.left}px;height:${r.bottom - r.top}px`;
+  }
+}
+window.dy = {
+  watchSafeArea(fn) { onArea = fn; fn(area()); return { supportsChanges: true, unsubscribe() {} }; },
+  refreshSafeArea: area,
+  onLifecycleChange(fn) { onLife = fn; fn({ type: 'init', visible: true, scene }); },
+  loadArchive: async () => { const archive = sessionStorage.getItem('dy-archive'); return { ok: true, exist: !!archive, archive }; },
+  saveArchive: async (text) => { sessionStorage.setItem('dy-archive', text); return { ok: true }; },
+};
+const [{ startApp }, { createDouyinPlatform }, { createFeed }, { createDetail }] = await Promise.all(['app', 'platform/douyin', 'scenes/feed', 'scenes/detail'].map((f) => import(`/douyin/src/${f}.js`)));
+const platform = createDouyinPlatform(document.getElementById('game'));
+const make = () => (scene === 'feed' ? createFeed : createDetail);
+const app = window.td = startApp(platform, { hud: make(), seed: Number(query.get('seed')) || undefined, map: query.get('map') });
+platform.restore(app.absorb);
+app.go = (to) => { scene = to; onLife({ type: 'scene', visible: true, scene }); onArea(area()); app.show(make()); outline(); };
+outline();
+</script>
+</body>
+</html>

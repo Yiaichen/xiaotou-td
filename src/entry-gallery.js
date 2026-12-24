@@ -1,7 +1,7 @@
 // 图鉴页：看全部模型、每级形态和技能，只在浏览器里用，不进小游戏包。
-// ?still 静止不动；?ids=thief,king 只看几个；?size=300 每格大小
+// ?still 静止不动；?close 按卡面取景；?ids=thief,king 只看几个；?size=300 每格大小
 import { WebGLRenderer } from '../vendor/three/three.module.js';
-import { UNITS, UNIT_IDS, RARITY, SYNERGIES, describeSkill, maxLevel, nameAt } from './core/units.js';
+import { UNITS, UNIT_IDS, HIDDEN_IDS, RARITY, SYNERGIES, describeHidden, describeSkill, isHidden, maxLevel, nameAt } from './core/units.js';
 import { ENEMIES, SPECIALS } from './core/config.js';
 import { createStudio } from './view/portraits.js';
 
@@ -26,15 +26,19 @@ function card(keys, title, sub, text, color, tags) {
   cards.push({ el, views: [...el.querySelectorAll('canvas')].map((c, i) => ({ key: keys[i][0], g: c.getContext('2d') })), drawn: false });
 }
 for (const rarity of Object.keys(RARITY)) {
-  for (const id of UNIT_IDS.filter((u) => UNITS[u].rarity === rarity && (!only || only.includes(u)))) {
+  for (const id of [...UNIT_IDS, ...HIDDEN_IDS].filter((u) => UNITS[u].rarity === rarity && (!only || only.includes(u)))) {
     const u = UNITS[id];
     const levels = Array.from({ length: u.names?.length ?? maxLevel(id) + 1 }, (_, i) => [`${id}:${i}`, u.names ? nameAt(id, i) : `${i + 1} 级`]);
+    if (isHidden(id)) {
+      card([[`${id}:0`, u.parents.map((p) => UNITS[p].name).join(' + ')]], u.name, `隐藏 · ${u.pop} 人口 · ${[...new Set([...u.factions, ...u.roles])].map((t) => SYNERGIES[t].name).join(' · ')}`, `${describeHidden(id).map((o) => `<b>${o.skill.active ? '主动' : '被动'}·${o.skill.name}</b> ${o.words}`).join('<br>')}<br>每 50 个：${u.active.more}`, RARITY.hidden.color, `hidden ${[...u.factions, ...u.roles].join(' ')}`);
+      continue;
+    }
     card(levels, u.name, `${RARITY[rarity].name} · ${u.pop} 人口${u.limit ? ` · 最多 ${u.limit} 个` : ''} · ${SYNERGIES[u.faction].name} · ${SYNERGIES[u.role].name}`, `<b>${u.skill.active ? '主动' : '被动'}·${u.skill.name}</b> ${describeSkill(id, 0)}<br>满级：${describeSkill(id, maxLevel(id))}`, RARITY[rarity].color, `${rarity} ${u.faction} ${u.role}`);
   }
 }
 for (const id of Object.keys(ENEMIES).filter((e) => !only || only.includes(e))) card([[`enemy:${id}`, '']], ENEMIES[id].name, SPECIALS[id] ? `特殊怪 · ${SPECIALS[id].trait}` : '怪物', SPECIALS[id] ? `${SPECIALS[id].desc}<br>${SPECIALS[id].tip}` : `护甲 ${ENEMIES[id].armor}`, '#a89a8a', 'enemy');
 
-const filters = [['', '全部'], ...Object.entries(RARITY).map(([k, r]) => [k, `${r.name}色`]), ...Object.entries(SYNERGIES).map(([k, s]) => [k, s.name]), ['enemy', '怪物']];
+const filters = [['', '全部'], ...Object.entries(RARITY).map(([k, r]) => [k, k === 'hidden' ? '隐藏卡' : `${r.name}色`]), ...Object.entries(SYNERGIES).map(([k, s]) => [k, s.name]), ['enemy', '怪物']];
 for (const [tag, label] of filters) {
   const b = document.createElement('button');
   b.textContent = label;
@@ -55,7 +59,7 @@ function frame(now) {
   for (const c of seen) {
     if (still && c.drawn) continue;
     for (const { key, g } of c.views) {
-      studio.draw(key, { turn: still ? 0.35 : 0.35 + Math.sin(t * 0.7) * 0.7, time: t, hit: still ? 0 : Math.max(0, Math.sin(t * 2.4)) ** 6 });
+      studio.draw(key, { turn: still ? 0.35 : 0.35 + Math.sin(t * 0.7) * 0.7, time: t, hit: still ? 0 : Math.max(0, Math.sin(t * 2.4)) ** 6, close: params.has('close') });
       g.clearRect(0, 0, SIZE, SIZE);
       g.drawImage(canvas, 0, 0);
     }

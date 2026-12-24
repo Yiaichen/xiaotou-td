@@ -72,7 +72,8 @@ const real = {
   getFileSystemManager: () => ({ readFile: ({ filePath, success, fail }) => fetch(`wechat/${filePath}`).then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(r.status))).then((data) => success({ data }), fail) }),
   onAudioInterruptionEnd: (f) => { window.wxAudioBack = f; },
   vibrateShort() {}, getStorageSync: (k) => JSON.parse(sessionStorage.getItem(k) || '""'),
-  setStorage: ({ key, data }) => sessionStorage.setItem(key, JSON.stringify(data)),
+  setStorageSync: (k, v) => sessionStorage.setItem(k, JSON.stringify(v)), removeStorageSync: (k) => sessionStorage.removeItem(k),
+  setStorage: ({ key, data, complete }) => setTimeout(() => { sessionStorage.setItem(key, JSON.stringify(data)); complete?.(); }, 20),
 };
 const wxFake = new Proxy(real, { get(t, k) { calls[k] = (calls[k] || 0) + 1; return t[k]; } });
 const send = (f) => (e) => { const r = phone.getBoundingClientRect(); f && f({ changedTouches: [{ identifier: 1, clientX: e.clientX - r.left, clientY: e.clientY - r.top }] }); };

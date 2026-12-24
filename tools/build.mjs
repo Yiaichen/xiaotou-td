@@ -1,6 +1,7 @@
-// 打包：dist/ 是浏览器试玩，dist/wechat/ 用微信开发者工具打开。需要本机有 bun。
+// 打包：dist/ 是浏览器试玩，dist/wechat/ 用微信开发者工具打开，dist/douyin/ 交给抖音小站CLI。需要本机有 bun。
 import { execFile } from 'node:child_process';
 import { copyFile, cp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { dirname, join, normalize } from 'node:path';
 import { promisify } from 'node:util';
 
 const run = promisify(execFile);
@@ -18,15 +19,39 @@ async function bundleWechat(out) {
   await writeFile(out, code.replace(check, 'typeof $1.texStorage2D=="function"&&typeof $1.drawArraysInstanced=="function"'));
 }
 
+// 抖音要能看懂的源码，不合并也不压缩，由它的 CLI 转换。只带入口用得到的文件
+async function copyDouyin(out) {
+  // 抖音小站CLI把“这是哪个作品”记在包里的 state.json，留着它，下次上传才是更新同一个作品
+  const note = join(out, '.douyin-interact-bridge-cli/state.json');
+  const state = await readFile(note).catch(() => null);
+  await rm(out, { recursive: true, force: true });
+  const files = new Set();
+  const walk = async (file) => {
+    if (files.has(file)) return;
+    files.add(file);
+    if (file.startsWith('vendor/')) return;
+    const code = await readFile(file, 'utf8');
+    const found = [...code.matchAll(/(?:\bfrom\s*|\bimport\s*\(\s*|^import\s+)'(\.[^']+)'/gm)];
+    await Promise.all(found.map(([, path]) => walk(normalize(join(dirname(file), path)))));
+  };
+  await walk('src/entry-douyin.js');
+  await cp('platforms/douyin', out, { recursive: true });
+  await Promise.all([...files, 'vendor/three/LICENSE'].map(async (file) => { await mkdir(dirname(join(out, file)), { recursive: true }); await copyFile(file, join(out, file)); }));
+  await cp('assets/audio', join(out, 'audio'), { recursive: true });
+  if (state) { await mkdir(dirname(note), { recursive: true }); await writeFile(note, state); }
+}
+
 await mkdir('dist/wechat', { recursive: true });
 await Promise.all(['dist/audio', 'dist/wechat/audio', 'dist/wechat/friends'].map((dir) => rm(dir, { recursive: true, force: true }))); // 改名或删掉的音效、关掉的好友榜不留在包里
 await Promise.all([
   bundle('src/entry-web.js', 'dist/game.js'),
   bundleWechat('dist/wechat/game.js'),
+  copyDouyin('dist/douyin'),
   withFriends && bundle('src/platform/wechat-friends.js', 'dist/wechat/friends/index.js'), // 好友榜，微信要求和游戏分开
   bundle('src/entry-gallery.js', 'dist/gallery.js'),
   copyFile('tools/pages/index.html', 'dist/index.html'),
   copyFile('tools/pages/wx-sim.html', 'dist/wx-sim.html'),
+  copyFile('tools/pages/dy-sim.html', 'dist/dy-sim.html'),
   bundle('src/entry-sounds.js', 'dist/sounds.js'),
   copyFile('tools/pages/gallery.html', 'dist/gallery.html'),
   copyFile('tools/pages/sounds.html', 'dist/sounds.html'),

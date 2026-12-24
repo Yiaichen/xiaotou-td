@@ -1,5 +1,6 @@
 // 微信小游戏适配。只有这个文件和 wechat-friends.js 能出现 wx。
 const KEY = 'thief-td-best';
+const RUN = 'thief-td-run'; // 打到一半的那一局
 const FRIENDS = 'scope.WxFriendInteraction'; // 授权名：使用你的微信朋友信息
 
 // Three.js 会在画布上调用这几个网页方法，微信的画布不一定有
@@ -60,6 +61,16 @@ export function createFriends(info) {
 export function createWechatPlatform({ friends = null } = {}) {
   const canvas = patch(wx.createCanvas()); // 第一块画布就是屏幕
   const info = () => (wx.getWindowInfo ? wx.getWindowInfo() : wx.getSystemInfoSync());
+  let latest = null; // 最后一次交来的那一局
+  // now：马上要切到后台，当场写完；平时慢慢写，不卡画面。慢的写完时要是已经有更新的，再写一次更新的
+  function saveRun(text, now = false) {
+    latest = text;
+    try {
+      if (!text) wx.removeStorageSync(RUN);
+      else if (now) wx.setStorageSync(RUN, text);
+      else wx.setStorage({ key: RUN, data: text, fail() {}, complete() { if (latest !== text) saveRun(latest, true); } });
+    } catch { /* 手机存满了，就只能不存 */ }
+  }
   return {
     canvas,
     title: '小偷塔防',
@@ -103,5 +114,7 @@ export function createWechatPlatform({ friends = null } = {}) {
     vibrate() { wx.vibrateShort?.({ type: 'light', fail() {} }); },
     load() { try { return wx.getStorageSync(KEY) || null; } catch { return null; } },
     save(data) { wx.setStorage({ key: KEY, data, fail() {} }); },
+    loadRun() { try { return wx.getStorageSync(RUN) || null; } catch { return null; } },
+    saveRun,
   };
 }

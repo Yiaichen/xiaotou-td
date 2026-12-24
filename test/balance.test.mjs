@@ -40,7 +40,7 @@ test('困难：有打法能撑过一半以上的波次，只用白卡走不远�
 });
 // 无尽模式是给高手的：总有守不住的时候，但开头不能一上来就输
 test('无尽模式：比困难更难，但开头撑得住，谁都守不到头', () => {
-  assert.ok(all.hell.wave >= 10 && all.hell.wave < all.hard.wave, `平均到第 ${all.hell.wave} 波`);
+  assert.ok(all.hell.mid >= 10 && all.hell.mid < all.hard.mid, `一半的局到第 ${all.hell.mid} 波，困难是 ${all.hard.mid}`); // 融合出隐藏卡的局能走到上百波，看平均会被拉高
   assert.equal(all.hell.win, 0);
   assert.equal(all.hell.stuck, 0);
 });

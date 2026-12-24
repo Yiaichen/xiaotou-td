@@ -162,3 +162,33 @@ test('好友榜脚本：按金币排序、标出自己、跳过没成绩的人�
     assert.equal(texts.length, 0);
   } finally { delete globalThis.wx; delete globalThis.requestAnimationFrame; }
 });
+
+// ---- 打到一半的一局 ----
+test('存一局：切后台时当场写完；平时慢慢写，写完发现有更新的就补写更新的；不要了就删掉', () => {
+  const disk = new Map();
+  const slow = [];
+  const log = [];
+  globalThis.wx = {
+    createCanvas: () => ({}),
+    getStorageSync: (k) => disk.get(k) ?? '', // 微信里没有这一项时给空字符串
+    setStorageSync: (k, v) => { log.push('sync'); disk.set(k, v); },
+    removeStorageSync: (k) => { disk.delete(k); },
+    setStorage: ({ key, data, complete }) => { log.push('async'); slow.push(() => { disk.set(key, data); complete(); }); },
+  };
+  try {
+    const p = createWechatPlatform();
+    assert.equal(p.loadRun(), null);
+    p.saveRun('一');
+    assert.deepEqual([log, p.loadRun()], [['async'], null]);
+    p.saveRun('二', true); // 慢的还没写完就切后台了
+    assert.equal(p.loadRun(), '二');
+    slow.shift()();
+    assert.equal(p.loadRun(), '二', '晚到的旧存档不能盖掉新的');
+    p.saveRun('三');
+    p.saveRun(null); // 打完了
+    slow.shift()();
+    assert.equal(p.loadRun(), null, '打完以后晚到的也要删掉');
+    globalThis.wx.setStorageSync = () => { throw new Error('存满了'); };
+    p.saveRun('四', true);
+  } finally { delete globalThis.wx; }
+});

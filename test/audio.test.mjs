@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { createGame } from '../src/core/game.js';
 import { ENEMIES } from '../src/core/config.js';
-import { UNITS, UNIT_IDS } from '../src/core/units.js';
+import { HIDDEN_IDS, UNITS, UNIT_IDS } from '../src/core/units.js';
 import { MUSIC, SOUNDS, createCues } from '../src/sounds.js';
 import { createAudio } from '../src/audio.js';
 import { BOTS } from '../tools/bots.mjs';
@@ -28,6 +28,10 @@ function duel(id, seconds = 30) {
   }
   return events;
 }
+
+// 音效表里从 fire-lance 起是隐藏卡专用的，自动玩家很少凑得出来，单独测
+const ALL = Object.keys(SOUNDS);
+const [COMMON, SPECIAL] = [ALL.slice(0, ALL.indexOf('fire-lance')), ALL.slice(ALL.indexOf('fire-lance'))];
 
 test('音效表和音频文件一一对应，格式符合两个平台的要求', () => {
   assert.deepEqual(files.map((f) => f.replace('.mp3', '')).sort(), [MUSIC.file, ...Object.keys(SOUNDS)].sort());
@@ -69,7 +73,7 @@ test('打完整局，每个事件都有对应的声音', () => {
     }
   }
   for (const type of ['fire', 'hit', 'blast', 'steal', 'die', 'crit', 'build', 'upgrade', 'refresh', 'pop', 'synergy', 'relicOffer', 'relic', 'leak', 'boss', 'wave', 'end', 'cast', 'dodge', 'block', 'split']) assert.ok(seen.has(type), `${type} 没出过声`);
-  assert.ok(used.size > Object.keys(SOUNDS).length * 0.6, `整局只用到 ${used.size} 种声音`);
+  assert.ok(used.size > COMMON.length * 0.6, `整局只用到 ${used.size} 种声音`);
 });
 
 test('移动单位有声音：跳起一声，落地一声', () => {
@@ -97,6 +101,40 @@ test('9 个主动技能各有自己的声音', () => {
     heard.add(c.name);
   }
   assert.equal(heard.size, 9);
+});
+
+test('10 张隐藏卡：攻击、技能各有声音；融合和盗神合成的声音不一样；给它们做的音频都用上了', () => {
+  const casts = new Set();
+  const used = new Set();
+  for (const id of HIDDEN_IDS) {
+    const [a, b] = UNITS[id].parents;
+    const g = createGame(11);
+    Object.assign(g.state, { lives: 1e6, popCap: 99 });
+    for (const [pad, type] of [[5, a], [6, b]]) { g.state.gold = 1e6; g.state.hand[0] = type; g.build(pad, 0); g.upgrade(pad); g.upgrade(pad); }
+    g.fuse(5, 6);
+    const cues = createCues();
+    const heard = new Set();
+    for (let t = 0; t < 32; t += 0.05) {
+      if (g.state.phase === 'relic') g.pickRelic(0);
+      for (const e of g.state.enemies) if (!e.tough) { e.tough = true; e.hp = e.maxHp *= 400; }
+      g.update(0.05);
+      for (const e of g.takeEvents()) for (const c of cues(e, t)) {
+        assert.ok(SOUNDS[c.name], `${UNITS[id].name} 的 ${e.type} 用了不存在的声音 ${c.name}`);
+        heard.add(e.type);
+        used.add(c.name);
+        if (e.type === 'cast' && e.unit === id) casts.add(c.name);
+      }
+    }
+    for (const type of ['fusing', 'fuse', 'fire', 'cast']) assert.ok(heard.has(type), `${UNITS[id].name} 的 ${type} 没出声`);
+  }
+  assert.equal(casts.size, 10);
+  assert.deepEqual(SPECIAL.filter((n) => !used.has(n) && !['grow', 'fuse-honor'].includes(n)), []);
+  const one = (e) => createCues()(e, 0)[0].name;
+  assert.deepEqual(['fusing', 'fuse'].map((type) => one({ type, unit: 'sunking', from: [1] })), ['fuse-start', 'fuse-hidden']);
+  assert.deepEqual([one({ type: 'fusing', from: [1, 2] }), one({ type: 'fuse', unit: 'thief', from: [1, 2] })], ['synergy', 'fuse']);
+  assert.deepEqual(['fusing', 'fuse'].map((type) => one({ type, unit: 'thief', level: 6, from: [1, 2] })), ['fuse-start', 'fuse-honor']); // 盗亦有道
+  assert.equal(one({ type: 'grow', unit: 'sunking', kills: 50 }), 'grow');
+  assert.ok(createCues()({ type: 'blink', turn: 11 }, 0)[0].rate <= 2);
 });
 
 test('每种怪倒下都有声音，特殊关有自己的开场', () => {
@@ -142,7 +180,7 @@ function fakeSource({ state = 'suspended', reopen = false, missing = [] } = {}) 
   };
   return source;
 }
-const settle = async () => { for (let i = 0; i < 400; i++) await null; };
+const settle = async () => { for (let i = 0; i < Object.keys(SOUNDS).length * 8; i++) await null; }; // 声音是一个一个读的，等到读完
 const names = (source) => source.log.started.map((s) => s.name);
 
 test('第一次点按之前不出声，点按后才开始，并跳过 MP3 开头的空白', async () => {

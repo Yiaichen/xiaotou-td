@@ -1,15 +1,18 @@
-// 特效：光点、光束、冲击波、法阵、刀光、飞行物、飘字。全部合批，数量封顶。
+// 特效：光点、光束、冲击波、法阵、刀光、飞行物、飘字。全部合批，数量封顶。隐藏卡专用的在 fx-hidden.js。
 import {
   AddEquation, CanvasTexture, Color, CustomBlending, InstancedMesh, Matrix4, MeshBasicMaterial,
   OneFactor, OneMinusSrcAlphaFactor, PlaneGeometry, Quaternion, SRGBColorSpace, Vector3, DoubleSide,
 } from '../../vendor/three/three.module.js';
 import { FIRST_MAP, MAPS, MOST_PADS } from '../core/maps.js';
-import { RARITY, SYNERGIES, UNITS, maxLevel, nameAt, isFused } from '../core/units.js';
+import { HONOR, RARITY, SYNERGIES, UNITS, maxLevel, nameAt, isFused, isHidden, isHonor } from '../core/units.js';
 import { Batch, flush } from './actors.js';
+import { geometryFor } from './portraits.js';
 import { ARROW, createLetters } from './letters.js';
 import { BASE_HEIGHT, GOD_WING, RARITY_SCALE } from './models/units.js';
 import { Sculpt, bone, cloth, gold, ice, light, skin, stone, steel, wood } from './models/sculpt.js';
 import { item } from './models/people.js';
+import { around, bloom, crystal, sprig } from './fx-parts.js';
+import { HIDDEN_BITS, HIDDEN_BLAST, HIDDEN_DROPS, HIDDEN_HIT, HIDDEN_SHOTS, createHiddenFx, tonesOf } from './fx-hidden.js';
 
 const M = new Matrix4();
 const P = new Vector3();
@@ -24,10 +27,6 @@ const tones = new Map(); // 颜色换算一次就记住
 const toneOf = (hex) => { let c = tones.get(hex); if (!c) tones.set(hex, c = new Color(hex)); return c; };
 const FLAT = new Quaternion().setFromAxisAngle(new Vector3(1, 0, 0), -Math.PI / 2);
 
-const around = (n, fn) => { for (let i = 0; i < n; i++) { const a = (i / n) * Math.PI * 2; fn(Math.cos(a), Math.sin(a), a, i); } };
-const crystal = (b, p, h, r, o, paint = ice(0x4fb4f0, 0xf0fcff)) => b.lathe([[0, 0], [r * 0.8, 0], [r, h * 0.3], [r * 0.75, h * 0.72], [0, h]], paint, p, { sharp: true, seg: 6, ...o });
-const sprig = (b, p, len, w, o, paint = { ...light(0x3aa83a, 0xc8ff8a), glow: 0.4 }) => b.plate([[0, 0], [w * 0.45, len * 0.25], [w * 0.5, len * 0.5], [0, len], [-w * 0.5, len * 0.5], [-w * 0.45, len * 0.25]], 0.008, paint, p, { bevel: 0.007, ...o }); // 一片叶子
-const bloom = (b, r, paint, n = 5) => { around(n, (x, y) => b.ball(r * 0.46, paint, [x * r * 0.66, y * r * 0.66, 0], { s: [1, 1, 0.4] })); b.ball(r * 0.36, light(0xffd23a, 0xfff8c8), [0, 0, r * 0.15], { s: [1, 1, 0.7] }); }; // 一朵花，花心朝 +z
 function coinModel(b, r, top) { // 竖着的金币，绕竖轴转就会翻面
   b.group({ r: [Math.PI / 2, 0, 0] }, () => {
     b.cyl(r, r, r * 0.3, gold(0xf0a024, 0xffd35a), [0, 0, 0], { seg: 18 });
@@ -61,17 +60,20 @@ const SHOTS = {
     for (const a of top ? [0, 1.57, 3.14, 4.71] : [0.6, 3.7]) b.group({ r: [0, 0, a] }, () => sprig(b, [0.03, 0, -0.08 * k], 0.24 * k, 0.11 * k, { r: [-Math.PI / 2 - 0.35, 0, 0] }));
     if (top) b.group({ p: [0, 0.02, 0.12] }, () => bloom(b, 0.09, light(0xff8ac8, 0xffffff)));
   } },
+  ...HIDDEN_SHOTS,
 };
 const HIT = { // 命中：[主色, 亮色]
   dagger: [0xff8a7a, 0xffffff], arrow: [0xffd88a, 0xffffff], coin: [0xffc83a, 0xfff3b0], gem: [0xff5a9a, 0xffe0f0], holy: [0xffe27a, 0xffffff],
   ice: [0x6fd8ff, 0xf0fcff], zap: [0x7fc8ff, 0xffffff], venom: [0x7be03a, 0xd8ff9a], petal: [0xff7ab4, 0xffeaf4], thorn: [0x6ad84a, 0xf0ffc8], fire: [0xff7a2a, 0xffe27a], slash: [0xffe9b0, 0xffffff],
+  ...HIDDEN_HIT,
 };
 const BLAST = { // 爆炸：[冲击波, 火光, 碎屑]
   snow: [0xbfe8ff, 0xffffff, 0xf0f8ff], ice: [0x6fd8ff, 0xe8fbff, 0xbfeeff], bottle: [0xff6a1a, 0xffc04a, 0x7bd0ff], fire: [0xff5a1a, 0xffc43a, 0x5a2a1a],
   thorn: [0x5ad03a, 0xf0ffb0, 0x4a8a2a], meteor: [0xff4a12, 0xffc43a, 0x4a2a24], venom: [0x7be03a, 0xd8ff9a, 0x4a7a2a],
+  ...HIDDEN_BLAST,
 };
 // 近战刀光的颜色：[平时, 满级]
-const BLADE = { knight: [0xfff0c8, 0xffd23a], mushroom: [0xfff0c8, 0x8aff6a], iceguard: [0xa8e4ff, 0x4ac8ff], thunderlord: [0xc8e4ff, 0x7fc0ff], fox: [0xffd0a0, 0xffd84a], king: [0xffe08a, 0xffb81e] };
+const BLADE = { knight: [0xfff0c8, 0xffd23a], mushroom: [0xfff0c8, 0x8aff6a], iceguard: [0xa8e4ff, 0x4ac8ff], thunderlord: [0xc8e4ff, 0x7fc0ff], fox: [0xffd0a0, 0xffd84a], king: [0xffe08a, 0xffb81e], stormlion: [0x7fd0ff, 0x4ab0ff] };
 // 满级后每次命中多出来的一下，按单位的气质分
 const FINISH = {
   thief: 'gold', scout: 'wind', archer: 'light', snowman: 'ice', alchemist: 'fire', drummer: 'storm', mushroom: 'leaf', herbalist: 'venom',
@@ -92,6 +94,13 @@ const BITS = {
     sprig(b, [0.16, 0.36, 0.05], 0.36, 0.2, { r: [0.3, 0, -0.9] }); sprig(b, [-0.12, 0.28, 0.08], 0.32, 0.18, { r: [0.3, 0, 0.9] });
   },
   sword: (b) => { b.plate([[-0.13, 0.25], [0.13, 0.25], [0.12, 1.5], [0, 1.85], [-0.12, 1.5]], 0.03, light(0xffd84a, 0xffffff), [0, 1.85, 0], { r: [0, 0, Math.PI], bevel: 0.03 }); b.block(0.62, 0.1, 0.12, gold(), [0, 1.62, 0]); b.cyl(0.045, 0.045, 0.4, gold(0xb8741c, 0xf0a83a), [0, 1.85, 0]); b.ball(0.08, light(0xff5a4a), [0, 2.08, 0]); },
+  meteor: (b) => { b.rock(0.3, stone(0x33211f, 0x6a4438)); b.rock(0.285, light(0xff5a1a, 0xffc43a), [0, 0, 0], { r: [0.5, 0.6, 0.2] }); },
+  ...HIDDEN_BITS,
+};
+// 从天上掉下来的东西：长什么样、怎么掉（k 从 1 到 0）、拖尾和火光的颜色
+const DROPS = {
+  meteor: { bit: 'meteor', scale: 1.15, spin: 5, ribbon: [0.75, 0xff5a1a, 0xffd06a], glow: [0xff5a1a, 0xffb02a], path: (d, k) => ({ x: d.x - k * 1.6, y: 0.2 + k * 5.5, z: d.z - k * 0.8 }) },
+  ...HIDDEN_DROPS,
 };
 
 function texture(createCanvas, size, paint) {
@@ -143,6 +152,9 @@ const TEXTURES = {
 
 export function createFx(scene, camera, createCanvas) {
   let { pads } = MAPS[FIRST_MAP]; // 石台的位置，换地图时跟着换
+  let field; // 场地的范围，暴风雪要刮满全场
+  const measure = () => { const [xs, zs] = [0, 1].map((i) => pads.map((p) => p[i])); field = { x0: Math.min(...xs) - 1.5, x1: Math.max(...xs) + 1.5, z0: Math.min(...zs) - 1.5, z1: Math.max(...zs) + 1.5 }; };
+  measure();
   const maps = {};
   // 纯叠加的光在亮草地上会发白，看不出颜色；所以先按 cover 压暗底色，再把光加上去。颜色越暗压得越少，淡出时不会留黑边
   const glowing = (map, cover) => {
@@ -169,6 +181,8 @@ export function createFx(scene, camera, createCanvas) {
 
   const solids = {}; // 飞行物和落石，按样子合批
   const solid = (name, make) => (solids[name] ||= (() => { const b = new Sculpt(0.7); make(b); return new Batch(b.build(), 60, scene); })());
+  const ghosts = {}; // 单位的身影，冲锋、瞬移时一闪而过
+  const ghost = (id) => (ghosts[id] ||= new Batch(geometryFor(`${id}:0`), 6, scene, false));
   let chips = []; // 碎屑、金币：会掉落弹跳
   let risers = []; // 冰刺、荆棘、剑、花：原地升起或落下再消失
   let rangeOf = null;
@@ -231,7 +245,7 @@ export function createFx(scene, camera, createCanvas) {
 
   // ---- 飘字 ----
   const letters = createLetters(scene, camera, createCanvas);
-  letters.learn(`0123456789+!${ARROW}闪避破盾满级！升级挡住了${Object.values(UNITS).map((u) => u.skill.name + (u.names || []).join('')).join('')}`);
+  letters.learn(`0123456789+!${ARROW}闪避破盾满级！升级挡住了${Object.values(UNITS).map((u) => u.skill.name + (u.names || []).join('') + (u.parents ? u.name : '')).join('')}可融合？技能变强`);
   let texts = [];
   let labels = []; // 单位脚边的标签：{ text, x, y, z, color, size }
   function popup(at, text, color, size = 1, life = 0.8) {
@@ -274,14 +288,34 @@ export function createFx(scene, camera, createCanvas) {
     beam({ x: at.x, y: 3, z: at.z - 0.15 }, { ...at, y: 0.1 }, 0xffb81e, 0.5, 0.26);
     wave(at, 1.05, 0xff5a7a, 0.34);
   };
-  const finisher = (e, at) => { const t = unitOf(e); if (maxed(t)) (isFused(t) ? royal : finish[FINISH[t.type]])(at); };
-
+  const honored = (at) => { // 盗亦有道：地上印出一枚金钱，玉色和金色两圈光
+    finish.gold(at);
+    beam({ x: at.x, y: 3.4, z: at.z - 0.15 }, { ...at, y: 0.1 }, 0xffe08a, 0.62, 0.3);
+    rune({ ...at, y: 0.13 }, 0.62, 0xffc83a, 0.45);
+    wave(at, 1.2, 0x4affc0, 0.36);
+  };
   const over = (pad, dy = 0.75) => ({ ...muzzle(pad), y: muzzle(pad).y + dy });
+
+  // 一条渐细渐淡的光带，path(q) 给出 0..1 上的点
+  function ribbon(path, n, width, color, core, fade = 1) {
+    let a = path(0);
+    for (let i = 1; i <= n; i++) {
+      const b = path(i / n);
+      const k = 1 - (i - 0.5) / n;
+      add('beam', { once: true, a, b, size: width * (0.25 + 0.75 * k), color, fade: fade * k });
+      if (core) add('beam', { once: true, a, b, size: width * 0.4 * k, color: core, fade: fade * k });
+      a = b;
+    }
+  }
+  const special = createHiddenFx({ add, sparks, debris, rise, spikes, vines, flash, wave, rune, smoke, beam, lightning, crescent, flameUp, ribbon, popup, over, muzzle, rand, solid, ghost, bit: (name) => solid(name, BITS[name]) });
+  const finisher = (e, at) => { const t = unitOf(e); if (maxed(t)) (isHonor(t) ? honored : isFused(t) ? royal : special.finish[t.type] || finish[FINISH[t.type]])(at, e); };
+
   const HANDLERS = {
     fire(e) {
       const at = muzzle(e.pad);
       const to = { x: e.x, y: 0.45, z: e.z };
-      if (e.look === 'slash') {
+      if (special.strike[e.look]) special.strike[e.look](at, to);
+      else if (e.look === 'slash') {
         const angle = Math.atan2(e.x - at.x, e.z - at.z) - Math.PI / 2;
         const color = BLADE[e.unit]?.[e.top ? 1 : 0] ?? 0xfff0c8;
         const grow = 1.35 + (towers[e.pad]?.level ?? 0) * 0.18;
@@ -312,12 +346,13 @@ export function createFx(scene, camera, createCanvas) {
       const at = { x: e.x, y: 0.3, z: e.z };
       const top = maxed(unitOf(e));
       const big = e.look === 'meteor';
+      if (special.blast[e.look]) { special.blast[e.look](at, e); return; }
       wave(at, e.radius, c, big ? 0.5 : 0.36);
       flash(at, c, e.radius * (top ? 3 : 2.3), 0.26);
       flash(at, lit, e.radius * 1.2, 0.18);
       sparks((big ? 14 : 7) + (top ? 5 : 0), at, lit, { speed: e.radius * 2.1, up: 2.6, size: 0.22 });
       debris(big ? 7 : 3, at, bit, { speed: e.radius * 1.8 });
-      if (['bottle', 'fire', 'meteor'].includes(e.look)) smoke(big ? 6 : 3, at, 0x6a5c54, 0.42);
+      if (['bottle', 'fire', 'meteor', 'sun', 'lava'].includes(e.look)) smoke(big ? 6 : 3, at, 0x6a5c54, 0.42);
       if (big) for (let i = 0; i < 9; i++) flameUp(at, e.radius * 0.7, 1.4);
       if (big && top) { wave(at, e.radius * 1.35, 0xffc43a, 0.65); beam({ x: at.x, y: 3, z: at.z }, at, 0xff6a1a, 0.9, 0.3, 0xffe27a); around(8, (x, z) => flameUp({ x: at.x + x * e.radius, z: at.z + z * e.radius }, 0.08, 1.9)); } else finisher(e, at);
     },
@@ -351,6 +386,7 @@ export function createFx(scene, camera, createCanvas) {
       const from = muzzle(e.pad);
       const to = { x: e.x, y: 0.42, z: e.z };
       const top = maxed(unitOf(e));
+      if (e.wide) { special.gust({ ...from, y: from.y + 0.45 }, to, e.wide, e.look === 'flame'); return; }
       const along = (k) => ({ x: from.x + (to.x - from.x) * k, y: from.y + (to.y - from.y) * k, z: from.z + (to.z - from.z) * k });
       if (e.look === 'arrow') { // 重弩
         beam(from, to, 0xffb83a, top ? 0.42 : 0.2, top ? 0.3 : 0.22);
@@ -455,14 +491,20 @@ export function createFx(scene, camera, createCanvas) {
       popup(over(e.pad), UNITS[e.unit].names ? nameAt(e.unit, e.level) : e.top ? '满级！' : `${e.level + 1} 级`, e.top ? '#ff9f1c' : '#ffe27a', e.top ? 1.4 : 1, e.top ? 1.3 : 0.9);
     },
     fusing(e) { // 三圣归一：另外两个化成金光飞过来
+      if (isHidden(e.unit)) { special.handlers.fusing(e); return; }
       const to = { ...muzzle(e.pad), y: 0.9 };
       for (const pad of [e.pad, ...e.from]) { const at = { x: pads[pad][0], y: 0.2, z: pads[pad][1] }; rune(at, 0.85, 0xffc83a, 1); beam({ ...at, y: 5 }, at, 0xffd84a, 0.9, 0.8); }
       for (const pad of e.from) {
         const at = muzzle(pad);
-        for (let i = 0; i < 26; i++) add('glow', { x: at.x + rand(-0.35, 0.35), y: rand(0.2, 1.3), z: at.z + rand(-0.25, 0.25), to, life: rand(0.5, 0.95), size: rand(0.24, 0.5), color: i % 3 ? 0xffc83a : 0xb04aff });
+        for (let i = 0; i < 26; i++) add('glow', { x: at.x + rand(-0.35, 0.35), y: rand(0.2, 1.3), z: at.z + rand(-0.25, 0.25), to, life: rand(0.5, 0.95), size: rand(0.24, 0.5), color: i % 3 ? 0xffc83a : e.level === HONOR.level ? 0x4affc0 : 0xb04aff });
+      }
+      if (e.level === HONOR.level) { // 三个石台之间连起金光，盗神脚下的光圈越收越紧
+        for (const pad of e.from) { const p = { x: pads[pad][0], y: 0.5, z: pads[pad][1] }; beam(p, to, 0xffe08a, 0.5, 0.75); beam(p, to, 0x4affc0, 0.24, 0.8, null); }
+        rune({ ...to, y: 0.16 }, 1.9, 0x4affc0, 0.9);
       }
     },
     fuse(e) {
+      if (isHidden(e.unit)) { special.handlers.fuse(e); return; }
       const at = { x: pads[e.pad][0], y: 0.2, z: pads[e.pad][1] };
       for (const pad of e.from) { const p = { x: pads[pad][0], y: 0.4, z: pads[pad][1] }; smoke(5, p, 0xf0dca0, 0.45); sparks(12, p, 0xffc83a, { up: 3.4 }); debris(5, p, 0, { bit: 'coin', size: 0.18, up: 4 }); }
       flash({ ...at, y: 0.9 }, 0xfff0c0, 3.6, 0.45);
@@ -471,7 +513,18 @@ export function createFx(scene, camera, createCanvas) {
       rune(at, 1, 0xffc83a, 1.2); rune({ ...at, y: 0.18 }, 1.7, 0xff5a7a, 1.4);
       sparks(40, { ...at, y: 0.8 }, 0xffe27a, { speed: 3.2, up: 6, life: 1.1, size: 0.32 });
       debris(34, { ...at, y: 1 }, 0, { bit: 'coin', size: 0.26, speed: 3, up: 7, last: 2.2 });
-      popup(over(e.pad), nameAt(e.unit, e.level), '#ff9f1c', 1.7, 1.6);
+      if (e.level === HONOR.level) { // 盗亦有道：光柱更粗，再下一阵金币雨，场上每个单位都分到一束光
+        beam({ ...at, y: 9 }, at, 0xffffff, 1.7, 1.5); beam({ ...at, y: 9 }, at, 0x4affc0, 3.4, 1.2, null);
+        wave(at, 5.6, 0x4affc0, 1.3); wave(at, 7.5, 0xffd84a, 1.6);
+        rune({ ...at, y: 0.2 }, 2.5, 0x4affc0, 1.8);
+        for (let i = 0; i < 26; i++) debris(1, { x: at.x + rand(-2.6, 2.6), y: rand(3, 6), z: at.z + rand(-2.2, 2.2) }, 0, { bit: 'coin', size: 0.24, speed: 0.4, up: 0.5, last: 2.4 });
+        towers.forEach((t, i) => {
+          if (!t || i === e.pad) return;
+          const p = { x: pads[i][0], y: 0.18, z: pads[i][1] };
+          beam({ ...p, y: 3.4 }, p, 0xffd84a, 0.8, 1); wave(p, 1.1, 0x4affc0, 0.9); sparks(6, { ...p, y: 0.5 }, 0xffe27a, { up: 3, size: 0.2 });
+        });
+      }
+      popup(over(e.pad), nameAt(e.unit, e.level), e.level === HONOR.level ? '#ffe9a0' : '#ff9f1c', 1.7, 1.6);
     },
     move(e) { // 原地一团烟，落地一圈光
       const [from, to] = [e.from, e.pad].map((i) => ({ x: pads[i][0], y: 0.2, z: pads[i][1] }));
@@ -483,16 +536,20 @@ export function createFx(scene, camera, createCanvas) {
     sell(e) { const at = { x: pads[e.pad][0], y: 0.4, z: pads[e.pad][1] }; smoke(7, at, 0xd8d0c0, 0.45); sparks(10, at, 0xffc83a, { up: 3 }); },
     cast(e) {
       const at = muzzle(e.pad);
-      const { rarity, faction } = UNITS[e.unit];
-      const c = new Color(SYNERGIES[faction].color).getHex();
+      const { rarity, factions } = UNITS[e.unit];
+      const tones = tonesOf(e.unit);
+      const [c] = tones;
+      const last = tones[factions.length - 1]; // 隐藏卡有两种颜色，外圈用第二种
       rune({ ...at, y: 0.2 }, 0.8, c, 0.9);
       flash(at, c, 1.7, 0.35);
       sparks(10, at, c, { speed: 1, up: 2.8, gravity: 1, life: 0.6 });
-      if (maxed(towers[e.pad])) { rune({ ...at, y: 0.22 }, 1.25, c, 1.1); wave({ ...at, y: 0.2 }, 1.5, c, 0.6); beam({ ...at, y: 4.5 }, { ...at, y: 0.2 }, c, 0.9, 0.5); }
+      if (maxed(towers[e.pad])) { rune({ ...at, y: 0.22 }, 1.25, last, 1.1); wave({ ...at, y: 0.2 }, 1.5, last, 0.6); beam({ ...at, y: 4.5 }, { ...at, y: 0.2 }, c, 0.9, 0.5); }
       popup(over(e.pad, 0.45), e.name, RARITY[rarity].color, 1.12, 1);
     },
-    synergy(e) { const c = new Color(SYNERGIES[e.tag].color).getHex(); towers.forEach((t, i) => { if (!t) return; const u = UNITS[t.type]; if (u.faction === e.tag || u.role === e.tag) { const at = { x: pads[i][0], y: 0.18, z: pads[i][1] }; wave(at, 1.1, c, 0.7); beam({ ...at, y: 2.6 }, at, c, 0.7, 0.6); } }); },
+    synergy(e) { const c = new Color(SYNERGIES[e.tag].color).getHex(); towers.forEach((t, i) => { if (!t) return; const u = UNITS[t.type]; if (u.factions.includes(e.tag) || u.roles.includes(e.tag)) { const at = { x: pads[i][0], y: 0.18, z: pads[i][1] }; wave(at, 1.1, c, 0.7); beam({ ...at, y: 2.6 }, at, c, 0.7, 0.6); } }); },
   };
+
+  for (const type of ['charge', 'blink', 'trample', 'bind', 'seed', 'grow']) HANDLERS[type] = special.handlers[type];
 
   // ---- 每帧 ----
   function place(o, dt) {
@@ -545,18 +602,6 @@ export function createFx(scene, camera, createCanvas) {
     }
   }
 
-  // 一条渐细渐淡的光带，path(q) 给出 0..1 上的点
-  function ribbon(path, n, width, color, core, fade = 1) {
-    let a = path(0);
-    for (let i = 1; i <= n; i++) {
-      const b = path(i / n);
-      const k = 1 - (i - 0.5) / n;
-      add('beam', { once: true, a, b, size: width * (0.25 + 0.75 * k), color, fade: fade * k });
-      if (core) add('beam', { once: true, a, b, size: width * 0.4 * k, color: core, fade: fade * k });
-      a = b;
-    }
-  }
-
   // 盗神翅膀上的流光：光带从翅根沿上缘跑到翅尖，跑到头甩出去；羽尖不断掉金粉。pose 和传给 Batch.push 的一样
   const EDGE = [[0, 0.03], [0.15, 0.22], [0.33, 0.3], [0.48, 0.28], [0.64, 0.27], [0.82, 0.34]]; // 比翅膀上缘高一点，光才衬得出来；最后一点在翅尖外面
   const FEATHERS = Array.from({ length: 7 }, (_, i) => [0.62 - i * 0.07, 0.22 - i * 0.087]);
@@ -590,6 +635,7 @@ export function createFx(scene, camera, createCanvas) {
 
   function drawShots(state, dt, clock) {
     for (const b of Object.values(solids)) b.begin();
+    for (const b of Object.values(ghosts)) b.begin();
     for (const s of state.shots) {
       const def = SHOTS[s.look];
       if (!def) continue;
@@ -601,7 +647,8 @@ export function createFx(scene, camera, createCanvas) {
       const b = at(Math.min(1.06, k + 0.06));
       const heading = Math.atan2(b.x - a.x, b.z - a.z);
       const fused = isFused(s.by);
-      const scale = RARITY_SCALE[UNITS[s.by.type].rarity] * SHOT_SIZE * (fused ? 1.45 : 0.92 + 0.12 * (s.by.level / maxLevel(s.by.type)));
+      const honor = isHonor(s.by);
+      const scale = RARITY_SCALE[UNITS[s.by.type].rarity] * SHOT_SIZE * (fused ? 1.45 : top ? 1.04 : 0.92 + 0.12 * (s.by.level / maxLevel(s.by.type)));
       solid(top ? `${s.look}+` : s.look, (m) => def.make(m, top)).push({ ...a, turn: heading + (def.spin ? clock * def.spin : 0), scale });
       // 光带：沿飞过的路往回画
       const back = Math.min(k, (top ? 0.22 : 0.16) / s.flight);
@@ -612,19 +659,20 @@ export function createFx(scene, camera, createCanvas) {
       ribbon((q) => wobble(tail(q)), rich ? 7 : 4, (top ? 0.24 : 0.13) * scale, def.trail[0], def.trail[1], 0.85);
       if (rich) {
         const [sx, sz] = [Math.cos(heading), -Math.sin(heading)];
-        for (const phase of [0, Math.PI]) ribbon((q) => { const p = tail(q); const w = clock * 16 - q * 5 + phase; const r = 0.17 * (0.6 + q); return { x: p.x + sx * Math.cos(w) * r, y: p.y + Math.sin(w) * r, z: p.z + sz * Math.cos(w) * r }; }, 6, 0.09, fused ? 0xff3a5a : def.topTrail, null, 0.95);
+        for (const phase of [0, Math.PI]) ribbon((q) => { const p = tail(q); const w = clock * 16 - q * 5 + phase; const r = 0.17 * (0.6 + q); return { x: p.x + sx * Math.cos(w) * r, y: p.y + Math.sin(w) * r, z: p.z + sz * Math.cos(w) * r }; }, 6, 0.09, honor ? (phase ? 0x4affc0 : 0xffffff) : fused ? 0xff3a5a : def.topTrail, null, 0.95);
       }
       add('glow', { once: true, ...a, size: (top ? 0.75 : 0.5) * scale, color: def.trail[0], fade: 0.32 });
       if (Math.random() < dt * (rich ? 46 : top ? 14 : 26)) add('glow', { x: a.x + rand(-0.06, 0.06), y: a.y + rand(-0.06, 0.06), z: a.z, life: 0.3, size: def.flame ? 0.4 : 0.18, color: top && Math.random() > 0.5 ? def.topTrail : def.trail[0], grow: 0.2, vy: def.flame ? 0.7 : -0.3 });
     }
     for (const d of state.drops) {
-      const top = maxed(d.by);
-      const path = (k) => ({ x: d.x - k * 1.6, y: 0.2 + k * 5.5, z: d.z - k * 0.8 });
+      const { bit, scale, spin, ribbon: [width, color, core], glow, path } = DROPS[d.look] || DROPS.meteor;
+      const size = maxed(d.by) && d.look === 'meteor' ? 1.4 : 1;
       const k = 1 - d.t / d.delay;
-      const a = path(k);
-      solid('meteor', (b) => { b.rock(0.3, stone(0x33211f, 0x6a4438)); b.rock(0.285, light(0xff5a1a, 0xffc43a), [0, 0, 0], { r: [0.5, 0.6, 0.2] }); }).push({ ...a, turn: clock * 5, scale: top ? 1.6 : 1.15 });
-      ribbon((q) => path(k + q * 0.42), 6, top ? 1.15 : 0.75, 0xff5a1a, 0xffd06a, 1);
-      for (let i = 0; i < 2; i++) add('glow', { x: a.x + rand(-0.1, 0.1), y: a.y + 0.1, z: a.z, vx: -0.8, vy: 1.6, life: 0.32, size: rand(0.5, 0.95), color: i ? 0xff5a1a : 0xffb02a, grow: 0.15 });
+      const a = path(d, k);
+      if (d.look === 'sunfall' && !d.shown) { d.shown = true; rune({ x: d.x, y: 0.14, z: d.z }, d.radius, 0xffa01e, d.delay + 0.2); } // 先在地上照出一圈
+      solid(bit, BITS[bit]).push({ ...a, turn: clock * spin, scale: scale * size });
+      ribbon((q) => path(d, k + q * 0.42), 6, width * size, color, core, 1);
+      for (let i = 0; i < 2; i++) add('glow', { x: a.x + rand(-0.1, 0.1), y: a.y + 0.1, z: a.z, vx: a.x > d.x ? 0.8 : -0.8, vy: 1.6, life: 0.32, size: rand(0.5, 0.95) * Math.max(0.7, Math.min(2, scale)), color: glow[i], grow: 0.15 });
     }
     chips = chips.filter((c) => { c.t += dt; return c.t < c.life; });
     for (const c of chips) {
@@ -637,16 +685,19 @@ export function createFx(scene, camera, createCanvas) {
       if (c.t < 0) continue;
       const k = c.t / c.life;
       const move = c.drop ? Math.min(1, c.t / c.drop) ** 2 : 1 - (1 - k) ** 2;
-      const size = c.size * (c.grow ? Math.min(1, k * 7) : 1) * (k > 0.65 ? (1 - k) / 0.35 : 1);
+      const size = c.stay ? c.size * Math.min(1, c.t * 5, (c.life - c.t) * 3) : c.size * (c.grow ? Math.min(1, k * 7) : 1) * (k > 0.65 ? (1 - k) / 0.35 : 1); // stay：长出来就一直立着，到点才缩回去
       solid(c.bit, BITS[c.bit]).push({ x: c.x, y: c.from + (c.to - c.from) * move, z: c.z, turn: c.turn, scale: Math.max(0.001, size), tint: c.tint });
     }
+    special.draw(state, dt, clock);
     for (const b of Object.values(solids)) b.end();
+    for (const b of Object.values(ghosts)) b.end();
   }
 
   function drawZones(state, dt) {
     for (const z of state.zones) {
       const fade = Math.min(1, (z.time - z.t) * 2);
-      if (z.look === 'fire') { if (Math.random() < dt * 26 * fade) flameUp(z, z.r * 0.8, 1.1); }
+      if (['blizzard', 'icethorn', 'volcano'].includes(z.look)) special.zone(z, dt, fade, field, state.enemies);
+      else if (z.look === 'fire') { for (let n = dt * 26 * fade * Math.max(1, z.r ** 2); n > 0; n--) if (Math.random() < n) flameUp(z, z.r * 0.8, z.r > 1.2 ? 1.5 : 1.1); }
       else {
         if (!z.shown) { z.shown = true; add('rune', { x: z.x, y: 0.12, z: z.z, flat: true, life: z.time, size: z.r * 2.1, color: 0x3ac84a, spin: 0.5, hold: true }); add('circle', { x: z.x, y: 0.1, z: z.z, flat: true, life: z.time, size: z.r * 2, color: 0xa0ff5a, hold: true }); }
         if (Math.random() < dt * 11 * fade) { const a = rand(0, 6.28); const r = Math.sqrt(Math.random()) * z.r * 0.85; rise('vine', { x: z.x + Math.cos(a) * r, z: z.z + Math.sin(a) * r }, { size: rand(0.4, 0.72), grow: true, life: rand(0.8, 1.2) }); }
@@ -661,9 +712,13 @@ export function createFx(scene, camera, createCanvas) {
     streak: (at, dir, color) => beam(at, { x: at.x - dir.dx * 0.55, y: at.y, z: at.z - dir.dz * 0.55 }, color, 0.16, 0.22), // 跑得快的怪身后的风线
     sparkle: (at, color, size = 0.2) => add('glow', { ...at, vy: rand(0.3, 0.9), life: rand(0.4, 0.8), size, color }),
     // 提前建好某个单位要用的弹体，免得第一次开火时卡一下
-    prepare(id, top) { const def = SHOTS[UNITS[id].shot]; if (def) solid(top ? `${UNITS[id].shot}+` : UNITS[id].shot, (m) => def.make(m, top)); },
+    prepare(id, top) {
+      for (const look of UNITS[id].shots || [UNITS[id].shot]) { const def = SHOTS[look]; if (def) solid(top ? `${look}+` : look, (m) => def.make(m, top)); }
+      if (isHidden(id)) special.prepare(id);
+    },
     label(list) { labels = list; },
     wings,
+    halo: special.halo,
     thin(k) { thick = k; },
     // 持续显示的圈：选中单位的射程
     range(at, radius) { rangeOf = at && { ...at, radius }; },
@@ -677,11 +732,12 @@ export function createFx(scene, camera, createCanvas) {
       drawPools(dt);
       drawTexts(dt);
     },
-    setPads(list) { pads = list; },
+    setPads(list) { pads = list; measure(); },
     clear() {
       for (const p of Object.values(pools)) p.items = [];
       chips = [];
       risers = [];
+      special.clear();
       texts = [];
       labels = [];
     },

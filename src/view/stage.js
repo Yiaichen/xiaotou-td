@@ -59,7 +59,7 @@ function mergeStill(list) {
   return merged;
 }
 
-export function createStage(renderer, scene, { hemi, sun }, createCanvas) {
+export function createStage(renderer, scene, { hemi, sun }, createCanvas, area) {
   let parts = null;
   let current = null;
 
@@ -70,7 +70,7 @@ export function createStage(renderer, scene, { hemi, sun }, createCanvas) {
     const map = MAPS[id];
     const look = LOOKS[id];
     const pieces = placePieces(map, look);
-    const ground = createGround(bakeGround(renderer, map, look, footprints(pieces)), look);
+    const ground = createGround(bakeGround(renderer, map, look, footprints(pieces), area), look, area);
     const meadow = new Mesh(new PlaneGeometry(60, 60).rotateX(-Math.PI / 2), new MeshLambertMaterial({ color: look.ground.fade }));
     meadow.position.y = -0.03;
     scene.add(meadow, ground.mesh);

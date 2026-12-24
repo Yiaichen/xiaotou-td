@@ -3,143 +3,55 @@
 import { UNITS, maxLevel } from '../../core/units.js';
 import { Sculpt, bone, cloth, flowGold, flowLight, furry, glossy, gold, ice, leather, light, satin, scaly, skin, steel, stone, wood } from './sculpt.js';
 import { atHead, cape, face, hair, hat, item, pauldron, person } from './people.js';
-
-const TAU = Math.PI * 2;
-const ring = (n, fn, off = 0) => { for (let i = 0; i < n; i++) { const a = (i / n) * TAU + off; fn(Math.cos(a), Math.sin(a), i, a); } };
-const sides = (fn) => { fn(-1); fn(1); };
-const orbit = (b, n, r, y, speed, fn) => b.group({ swing: ['spin', speed] }, () => ring(n, (x, z, i, a) => b.group({ p: [x * r, y + (i % 2) * 0.09, z * r], r: [0, -a, 0] }, () => fn(i))));
-// 金币：有外圈和中间的方印；小的只做一面，省面数
-const coin = (b, p, r = 0.05, o = {}) => b.group({ p, r: o.r }, () => {
-  b.cyl(r, r, r * 0.34, gold(0xe8961e, 0xffc53a), [0, 0, 0], { seg: r > 0.055 ? 18 : 11 });
-  if (r <= 0.055) { b.block(r * 0.6, r * 0.42, r * 0.6, gold(0xffd45a, 0xfff0a8), [0, 0, 0], { r: [0, 0.78, 0], round: 0.001 }); return; }
-  sides((s) => { b.torus(r * 0.84, r * 0.09, gold(0xffd45a, 0xfff0a8), [0, s * r * 0.17, 0], { r: [Math.PI / 2, 0, 0] }); b.block(r * 0.5, r * 0.08, r * 0.5, gold(0xffd45a, 0xfff0a8), [0, s * r * 0.18, 0], { r: [0, 0.78, 0] }); });
-});
-const pile = (b, at, n, r = 0.045) => { for (let i = 0; i < n; i++) coin(b, [at[0] + Math.cos(i * 2.4) * 0.028 * Math.sqrt(i), at[1] + i * 0.009, at[2] + Math.sin(i * 2.4) * 0.028 * Math.sqrt(i)], r, { r: [Math.sin(i * 3) * 0.3, 0, Math.cos(i * 5) * 0.3] }); };
-
-// ---- 常用零件 ----
-const crystal = (b, p, h, r = 0.05, o = {}, paint = ice(0x4fb4f0, 0xe6fbff)) => b.lathe([[0, 0], [r * 0.8, 0], [r, h * 0.3], [r * 0.75, h * 0.72], [0, h]], paint, p, { sharp: true, seg: 6, ...o });
-const bolt = (b, p, s = 1, o = {}, c = 0xffe95a) => b.plate([[-0.02, 0.24], [0.075, 0.24], [0.03, 0.13], [0.085, 0.13], [-0.035, -0.06], [0.0, 0.08], [-0.055, 0.08]], 0.012, typeof c === 'object' ? c : { ...light(c, 0xfff8c8), glow: 0.92 }, p, { s, bevel: 0.006, ...o });
-const horn = (b, s, [x, y, z], w, paint, up = 1) => b.limb([[s * x, y, z], [s * (x + w * 0.62), y + w * 0.18, z - w * 0.05], [s * (x + w * 0.72), y + w * 0.9 * up, z + w * 0.12]], [w * 0.24, w * 0.2, w * 0.02], paint, { rings: 9, sides: 8 });
-const plume = (b, paint, pts, w = 0.05) => b.limb(pts, pts.map((_, i) => (i === 0 ? w * 0.35 : i === pts.length - 1 ? 0.005 : w)), paint, { s: [1, 1, 1], rings: 10, sides: 7 });
-// 翅膀：feather 一层层羽毛，否则是蝠翼
-const wing = (b, side, paint, { p = [0.1, 0.55, -0.12], size = 1, feather = false, amp = 0.3, tilt = 0.4, tip, spar } = {}) => {
-  b.group({ p: [side * p[0], p[1], p[2]], r: [0, side * tilt, 0], s: [side * size, size, size], swing: ['flap', side * amp] }, () => {
-    if (feather) {
-      b.limb([[0, 0, 0], [0.16, 0.17, 0], [0.34, 0.24, 0]], [0.035, 0.04, 0.02], tip ?? paint, { sides: 7, rings: 6 });
-      for (let i = 0; i < 7; i++) { const k = i / 6; b.limb([[0.32 - k * 0.27, 0.23 - k * 0.19, 0], [0.47 - k * 0.3, 0.2 - k * 0.24, -0.02], [0.62 - k * 0.42, 0.22 - k * 0.52, -0.04]], [0.03, 0.05, 0.006], paint, { sides: 6, rings: 6 }); }
-      for (let i = 0; i < 5; i++) { const k = i / 4; b.limb([[0.27 - k * 0.22, 0.22 - k * 0.16, 0.022], [0.38 - k * 0.24, 0.11 - k * 0.16, 0.026]], [0.038, 0.012], tip ?? paint, { sides: 6, rings: 4 }); }
-    } else {
-      b.plate([[0, 0.02], [0.2, 0.25], [0.56, 0.36], [0.46, 0.14], [0.53, -0.06], [0.35, -0.03], [0.28, -0.22], [0.15, -0.09], [0, -0.14]], 0.01, paint, [0, 0, 0], { bevel: 0.007 });
-      const rib = spar ?? paint;
-      b.limb([[0, 0, 0], [0.1, 0.16, 0.014], [0.2, 0.25, 0.014], [0.57, 0.37, 0.014]], [0.034, 0.03, 0.03, 0.007], rib, { sides: 7, rings: 9 });
-      for (const q of [[0.46, 0.14], [0.53, -0.06], [0.28, -0.22]]) b.limb([[0.2, 0.24, 0.014], [(0.2 + q[0]) / 2 + 0.03, (0.24 + q[1]) / 2 + 0.03, 0.018], [q[0], q[1], 0.014]], [0.018, 0.014, 0.005], rib, { sides: 6, rings: 6 });
-      b.cone(0.022, 0.08, bone(), [0.2, 0.25, 0.01], { r: [0, 0, 0.35], seg: 6 });
-    }
-  });
-};
-const magma = (b, r, p) => { // 裂开的熔岩石，拖着火尾
-  b.rock(r, stone(0x2c1c1a, 0x6a3c2c), p);
-  b.rock(r * 0.94, light(0xff6a1a, 0xffc43a), p, { r: [0.5, 0.6, 0.2] });
-  b.group({ p: [p[0], p[1] + r * 0.45, p[2]], s: r * 7.5 }, () => item.flame(b, 1, 0xffe27a, 0xff5a12));
-};
-const hoop = (b, r = 0.13, n = 6) => { b.torus(r, 0.017, gold(), [0, r, 0]); ring(n, (x, y) => b.group({ p: [x * r, r + y * r, 0] }, () => item.flame(b, 0.4))); };
-const rune = (b, r, y, c) => { b.torus(r, 0.009, light(c), [0, y, 0], { r: [Math.PI / 2, 0, 0] }); ring(6, (x, z) => b.gem(0.02, light(c), [x * r, y + 0.012, z * r], { s: [1, 1.6, 1] })); };
-
-// ---- 森林阵营的零件 ----
-// 叶子、花瓣：中间一道棱的薄片
-const leaf = (b, p, len, w, paint, o = {}) => b.lathe([[0, 0], [w * 0.5, len * 0.36], [w * 0.36, len * 0.72], [0, len]], paint, p, { sharp: true, seg: 4, r: o.r, s: [1, 1, 0.2] });
-const flower = (b, p, r, petal, core = light(0xffd84a, 0xfff6c0), o = {}) => b.group({ p, r: o.r, s: o.s }, () => { // 花心朝 +z
-  ring(o.n ?? 5, (x, y, i, a) => (r > 0.06 ? b.ball(r * 0.52, petal, [x * r * 0.68, y * r * 0.68, 0], { s: [1, 1, 0.42] }) : b.gem(r * 0.66, petal, [x * r * 0.66, y * r * 0.66, 0], { s: [1.1, 0.92, 0.42], r: [0, 0, a] })), 0.3);
-  if (r > 0.06) b.ball(r * 0.36, core, [0, 0, r * 0.16], { s: [1, 1, 0.7] }); else b.gem(r * 0.44, core, [0, 0, r * 0.16], { s: [1, 1, 0.7] });
-});
-const shroom = (b, p, s, paint, dot = cloth(0xfff6e4, 0xffffff)) => b.group({ p, s }, () => { // 小蘑菇
-  b.lathe([[0.03, 0], [0.024, 0.05], [0.028, 0.1]], cloth(0xe8d8b8, 0xfff6e0), [0, 0, 0], { seg: 8 });
-  b.lathe([[0, 0.08], [0.06, 0.085], [0.085, 0.1], [0.075, 0.14], [0.04, 0.17], [0, 0.178]], paint, [0, 0, 0], { seg: 12 });
-  for (const [a, y, q] of [[0.5, 0.145, 0.062], [2.4, 0.15, 0.058], [4.3, 0.14, 0.066]]) b.ball(0.015, dot, [Math.sin(a) * q, y, Math.cos(a) * q], { s: [1, 0.7, 1] });
-});
-// 蝴蝶翅膀：上下两片，里面一层浅色花纹
-const flutter = (b, side, outer, inner, { p = [0.05, 0.56, -0.1], size = 1, amp = 0.45, tilt = 0.45, gem } = {}) => b.group({ p: [side * p[0], p[1], p[2]], r: [0, side * tilt, 0], s: [side * size, size, size], swing: ['flap', side * amp] }, () => {
-  const up = [[0, 0], [0.07, 0.17], [0.22, 0.36], [0.42, 0.42], [0.52, 0.33], [0.48, 0.16], [0.32, 0.03], [0.12, -0.03]];
-  const down = [[0, -0.02], [0.14, -0.03], [0.32, -0.07], [0.38, -0.19], [0.3, -0.33], [0.17, -0.34], [0.06, -0.19]];
-  const small = (pts, cx, cy) => pts.map(([x, y]) => [cx + (x - cx) * 0.62, cy + (y - cy) * 0.62]);
-  b.plate(up, 0.008, outer, [0, 0, 0], { bevel: 0.007 }); b.plate(small(up, 0.28, 0.19), 0.02, inner, [0, 0, 0], { bevel: 0.006 });
-  b.plate(down, 0.008, outer, [0, 0, -0.012], { bevel: 0.007 }); b.plate(small(down, 0.21, -0.17), 0.02, inner, [0, 0, -0.012], { bevel: 0.006 });
-  b.limb([[0, 0, 0.012], [0.2, 0.2, 0.014], [0.43, 0.34, 0.012]], [0.016, 0.01, 0.003], outer, { sides: 5, rings: 6 });
-  for (const [x, y, r] of [[0.43, 0.29, 0.026], [0.45, 0.21, 0.018], [0.31, -0.24, 0.02]]) b.ball(r, gem ?? inner, [x, y, 0.008], { s: [1, 1, 0.5] });
-});
-
-// 龙。age 0 幼龙 … 1 成年
-function dragon(b, o) {
-  const { age = 1, hide, belly, horn: spike, eye, plate } = o;
-  const h = 1.16 - age * 0.16; // 小时候头大
-  b.limb([[0, 0.3, -0.18], [0, 0.42, -0.02], [0, 0.6, 0.08]], [0.2, 0.235, 0.15], hide, { sides: 16, rings: 11 });
-  for (let i = 0; i < 6; i++) b.limb([[-0.1 + i * 0.006, 0.25 + i * 0.062, 0.135 + Math.sin(i * 0.6) * 0.03], [0, 0.235 + i * 0.062, 0.2 + Math.sin(i * 0.55) * 0.045], [0.1 - i * 0.006, 0.25 + i * 0.062, 0.135 + Math.sin(i * 0.6) * 0.03]], [0.026, 0.04, 0.026], belly, { sides: 7, rings: 6 });
-  b.limb([[0, 0.58, 0.06], [0, 0.78, 0.04], [0, 0.95, 0.12]], [0.14, 0.105, 0.11], hide, { sides: 14 });
-  for (let i = 0; i < 3; i++) b.limb([[-0.07, 0.66 + i * 0.075, 0.1], [0, 0.65 + i * 0.075, 0.155 - i * 0.012], [0.07, 0.66 + i * 0.075, 0.1]], [0.02, 0.034, 0.02], belly, { sides: 6, rings: 6 });
-  b.group({ p: [0, 1.0 - h, 0.15 - 0.15 * h], s: h }, () => {
-    b.ball(0.165, hide, [0, 1.0, 0.15], { s: [1, 0.9, 1.05] });
-    b.limb([[0, 0.975, 0.24], [0, 0.955, 0.37], [0, 0.945, 0.44]], [0.12, 0.088, 0.066], hide, { sides: 12, s: [1.08, 1, 1] });
-    b.group({ swing: ['hit', 0.32, [0, 0.91, 0.18]] }, () => { b.limb([[0, 0.885, 0.2], [0, 0.862, 0.4]], [0.085, 0.052], belly, { sides: 10 }); b.limb([[0, 0.9, 0.24], [0, 0.888, 0.41]], [0.05, 0.03], cloth(0xc8383a), { sides: 6, rings: 3 }); });
-    for (let i = 0; i < 4; i++) sides((s) => b.cone(0.012, 0.036, bone(0xffffff, 0xffffff), [s * (0.075 - i * 0.012), 0.918 - i * 0.004, 0.3 + i * 0.045], { r: [Math.PI, 0, 0], seg: 5 }));
-    sides((s) => {
-      b.ball(0.014, cloth(0x1a1014), [s * 0.036, 0.997, 0.488]);
-      b.ball(0.047, { ...light(eye), glow: 0.9 }, [s * 0.1, 1.035, 0.264], { s: [0.7, 1, 1] });
-      b.ball(0.019, { c: 0x120e14, metal: 0, gloss: 1, glow: 0 }, [s * 0.124, 1.035, 0.294], { s: [0.6, 1.7, 1] });
-      b.limb([[s * 0.05, 1.075, 0.33], [s * 0.115, 1.105, 0.27], [s * 0.155, 1.085, 0.17]], [0.02, 0.034, 0.016], hide, { sides: 7, rings: 7 });
-      b.limb([[s * 0.07, 1.09, 0.12], [s * (0.15 + age * 0.03), 1.17 + age * 0.06, 0.0], [s * (0.15 + age * 0.08), 1.2 + age * 0.17, -0.06 - age * 0.12]], [0.04, 0.034, 0.005], spike, { rings: 9 });
-      b.limb([[s * 0.14, 1.0, 0.08], [s * 0.25, 1.03, -0.02]], [0.036, 0.005], spike, { sides: 7 });
-      if (age > 0.4) b.limb([[s * 0.13, 0.93, 0.12], [s * 0.21, 0.9, 0.02]], [0.03, 0.005], spike, { sides: 6 });
-    });
-  });
-  sides((s) => {
-    b.limb([[s * 0.15, 0.3, -0.12], [s * 0.25, 0.22, 0.02], [s * 0.22, 0.05, 0.03]], [0.115, 0.095, 0.058], hide, { rings: 8 });
-    b.ball(0.08, hide, [s * 0.22, 0.045, 0.09], { s: [1, 0.6, 1.4] });
-    for (const x of [-0.045, 0, 0.045]) b.cone(0.018, 0.07, spike, [s * 0.22 + x, 0.03, 0.18], { r: [Math.PI / 2 + 0.2, 0, 0], seg: 6 });
-    b.limb([[s * 0.15, 0.55, 0.1], [s * 0.25, 0.46, 0.2], [s * 0.18, 0.42, 0.3]], [0.052, 0.042, 0.03], hide, { rings: 6 });
-    for (const x of [-0.02, 0.005, 0.03]) b.cone(0.012, 0.045, spike, [s * (0.18 + x), 0.41, 0.32], { r: [Math.PI / 2 + 0.5, 0, 0], seg: 5 });
-    wing(b, s, o.wing, { p: [0.12, 0.66, -0.06], size: 0.72 + age * 0.5, amp: 0.3, tilt: 0.4, spar: hide });
-    if (plate) b.group({ p: [0, -0.02, 0.05] }, () => pauldron(b, s, 0.16, plate, gold(), { size: 0.95, layers: 2, spike: 1 }));
-  });
-  b.limb([[0, 0.25, -0.24], [0.12, 0.12, -0.42], [0.34, 0.09, -0.4], [0.46, 0.14, -0.22]], [0.14, 0.09, 0.055, 0.015], hide, { rings: 14, sides: 11 });
-  b.gem(0.06, spike, [0.47, 0.16, -0.18], { s: [0.6, 1.3, 1.1] });
-  for (const [y, z, q] of [[1.13, 0.05, 0.1], [0.99, -0.06, 0.12], [0.86, -0.075, 0.13], [0.73, -0.085, 0.14], [0.6, -0.11, 0.15], [0.48, -0.19, 0.14], [0.36, -0.3, 0.12]]) b.cone(0.036, q * (0.7 + age * 0.55), spike, [0, y, z], { r: [-0.9, 0, 0], seg: 6 });
-}
-const bird = (b, p, paint, beak, eye, s = 1) => b.group({ p, s }, () => { // 停在肩上的鸟
-  b.limb([[0, 0, -0.07], [0, 0.05, 0.0], [0, 0.12, 0.02]], [0.03, 0.055, 0.04], paint, { sides: 9, rings: 7 });
-  b.ball(0.043, paint, [0, 0.145, 0.03]);
-  b.cone(0.016, 0.05, beak, [0, 0.14, 0.06], { r: [Math.PI / 2 + 0.3, 0, 0], seg: 6 });
-  sides((q) => { b.ball(0.012, light(eye), [q * 0.026, 0.155, 0.056]); b.limb([[q * 0.045, 0.09, 0.0], [q * 0.06, 0.04, -0.05], [q * 0.03, -0.02, -0.13]], [0.02, 0.034, 0.006], paint, { sides: 6, rings: 5 }); });
-  b.limb([[0, 0.0, -0.06], [0, -0.03, -0.17]], [0.03, 0.022], paint, { sides: 6, rings: 3 });
-});
+import { TAU, ring, sides, orbit, coin, pile, crystal, bolt, horn, plume, wing, magma, hoop, rune, leaf, flower, shroom, flutter, dragon, bird } from './parts.js';
+import { HIDDEN_MODELS } from './hidden.js';
 
 // 盗神的翅膀：位置和动作也给特效用，光带要跟着翅膀走
 export const GOD_WING = { p: [0.1, 0.64, -0.2], size: 1.34, amp: 0.2, tilt: 0.26 };
 
+// 盗亦有道背后的方孔金钱：一大枚古钱立在脑后，圆边方孔，外面一圈光芒
+const greatCoin = (b, p, r) => b.group({ p }, () => {
+  const face = flowGold(0xb8740e, 0xffd564);
+  const edge = gold(0xffcf58, 0xfff6c8);
+  b.lathe([[r * 0.42, -0.014], [r * 0.95, -0.014], [r * 0.95, 0.014], [r * 0.42, 0.014], [r * 0.42, -0.014]], face, [0, 0, 0], { r: [Math.PI / 2, 0, 0], seg: 36, sharp: true });
+  b.torus(r * 0.96, 0.026, edge, [0, 0, 0], { seg: 40 });
+  b.torus(r * 1.07, 0.008, light(0xffe27a, 0xffffff), [0, 0, 0], { seg: 40 });
+  for (let i = 0; i < 4; i++) { // 方孔的四条边，和钱面上四个凸起的纹
+    const a = i * Math.PI / 2;
+    const [x, y] = [Math.sin(a), Math.cos(a)];
+    b.block(r * 0.9, 0.045, 0.05, edge, [x * r * 0.41, y * r * 0.41, 0], { r: [0, 0, -a] });
+    b.block(r * 0.3, 0.03, 0.045, edge, [x * r * 0.7, y * r * 0.7, 0], { r: [0, 0, -a] });
+    b.block(r * 0.18, 0.026, 0.045, edge, [x * r * 0.81, y * r * 0.81, 0], { r: [0, 0, -a] });
+  }
+  ring(16, (x, y, i, a) => b.cone(i % 2 ? 0.02 : 0.03, i % 2 ? 0.1 : 0.19, i % 2 ? light(0xffc83a, 0xfff6c0) : flowLight(0xffb42a, 0xffffff), [x * r * 1.1, y * r * 1.1, 0], { r: [0, 0, a - Math.PI / 2], seg: 5 }));
+});
+
 export const UNIT_MODELS = {
   // ---- 侠盗团 ----
-  // 小偷 → 飞侠 → 侠盗 → 神偷 → 盗圣 → 盗神（三个盗圣合成）
+  // 小偷 → 飞侠 → 侠盗 → 神偷 → 盗圣 → 盗神（三个盗圣合成）→ 盗亦有道（盗神再合两个盗圣）
   thief(b, level) {
     const god = level > 4;
+    const way = level > 5; // 盗亦有道：玄衣金甲、六翼，背后一枚方孔金钱
     const lv = Math.min(level, 4); // 盗神沿用盗圣的骨架，再换金甲、金翅和光轮
     const saint = lv === 4;
-    const dark = [cloth(0x4a4038, 0x6e6050), cloth(0x352a4e, 0x54467e), cloth(0x3a1f2c, 0x6e2f42), cloth(0x1a1c30, 0x3a3f6a), god ? satin(0x2a1048, 0x6a34a8) : satin(0xe8e0ff, 0xffffff)][lv];
+    const dark = [cloth(0x4a4038, 0x6e6050), cloth(0x352a4e, 0x54467e), cloth(0x3a1f2c, 0x6e2f42), cloth(0x1a1c30, 0x3a3f6a), way ? satin(0x14101c, 0x3e3258) : god ? satin(0x2a1048, 0x6a34a8) : satin(0xe8e0ff, 0xffffff)][lv];
     const hood = [cloth(0x5a4a3a, 0x86705a), cloth(0x41286e, 0x7149b8), cloth(0x2a2430, 0x4a4256), cloth(0x14162a, 0x343a6e), null][lv];
-    const cloak = [null, cloth(0x34205e, 0x6640ac), cloth(0x7a1a22, 0xc23434), cloth(0x12142a, 0x3d3a86), god ? satin(0x8a1030, 0xf04858) : satin(0x5a1a8a, 0xa04ae8)][lv];
+    const cloak = [null, cloth(0x34205e, 0x6640ac), cloth(0x7a1a22, 0xc23434), cloth(0x12142a, 0x3d3a86), way ? satin(0x0e2a26, 0x1f8a6c) : god ? satin(0x8a1030, 0xf04858) : satin(0x5a1a8a, 0xa04ae8)][lv];
     const trim = lv < 2 ? leather(0x9a6a34, 0xc8924e) : lv === 2 ? steel(0x9aa4b8, 0xdfe7f4) : gold();
     person(b, {
-      build: lv > 1 ? 'norm' : 'slim', top: dark, legs: saint ? cloth(0x2f2050, 0x4c3480) : cloth(0x2a2430, 0x44394c), trim,
+      build: lv > 1 ? 'norm' : 'slim', top: dark, legs: way ? cloth(0x15121c, 0x352e48) : saint ? cloth(0x2f2050, 0x4c3480) : cloth(0x2a2430, 0x44394c), trim,
       vest: lv === 0 ? null : [0, leather(0x4a2f22, 0x7a5238), leather(0x2a1c1c, 0x5a3630), leather(0x20203a, 0x46467a), 0][lv] || null,
-      chest: saint ? gold(0xd8941e, 0xffd66a) : null, tassets: saint ? satin(0x5a1a8a, 0x9a4ae0) : null,
-      belt: saint ? satin(0x8a1a3a, 0xe04060) : leather(0x6a4020, 0x96623a), boots: saint ? leather(0x3a1a5a, 0x7a3ac0) : leather(0x2e2018, 0x5a4030),
+      chest: saint ? gold(0xd8941e, 0xffd66a) : null, tassets: way ? satin(0x0e3a32, 0x22a07c) : saint ? satin(0x5a1a8a, 0x9a4ae0) : null,
+      belt: way ? satin(0x0e5a46, 0x36d8a4) : saint ? satin(0x8a1a3a, 0xe04060) : leather(0x6a4020, 0x96623a), boots: way ? leather(0x0c3a30, 0x1f9a78) : saint ? leather(0x3a1a5a, 0x7a3ac0) : leather(0x2e2018, 0x5a4030),
       cape: cloak, capeStyle: { edge: lv > 1 ? trim : null, len: [0, 0.42, 0.5, 0.56, 0.58][lv], width: god ? 1.16 : lv > 2 ? 1.08 : 0.92, amp: 0.34 },
       scarf: lv === 0 ? cloth(0x9a3a2a, 0xc85a3a) : lv === 1 ? cloth(0x2a1a48, 0x5a3a94) : null, bracer: lv ? trim === gold ? trim : (saint ? gold() : leather(0x3a2820, 0x6a4a34)) : null, cuff: trim,
-      glove: saint ? null ?? satin(0x3a2060, 0x6a3aa8) : lv > 1 ? leather(0x241a20, 0x46343e) : undefined,
+      glove: way ? satin(0x14101c, 0x3e3258) : saint ? satin(0x3a2060, 0x6a3aa8) : lv > 1 ? leather(0x241a20, 0x46343e) : undefined,
       pads: lv > 2 ? (saint ? gold(0xd8941e, 0xffd66a) : leather(0x20203a, 0x46467a)) : lv === 2 ? leather(0x3a2424, 0x6e4438) : null, padStyle: { size: god ? 1.2 : saint ? 0.98 : 0.8, layers: saint ? 3 : 1, spike: lv === 2 ? 2 : god ? 3 : 0 },
       skin: 0xeeb88c, face: { glow: lv > 2 ? (saint ? 0xfff0a0 : 0xffd84a) : undefined, eye: 0x5a3a1c, brow: saint ? 0xd8d0f0 : 0x33241c, angry: lv === 2 }, smile: 0.022,
       R: { at: [0.27, 0.62, 0.24], swing: -0.9, turn: [0.5, 0, -0.35], hold: () => { coin(b, [0, god ? 0.13 : 0.062, 0.018], god ? 0.135 : saint ? 0.088 : 0.06 + lv * 0.004, { r: [1.25, 0, 0.2] }); if (god) b.group({ p: [0, 0.13, 0.018], r: [1.25, 0, 0.2] }, () => ring(10, (x, z, i, a) => b.cone(0.024, 0.085, light(0xffc83a, 0xfff6c0), [x * 0.122, 0, z * 0.122], { r: [0, -a, -Math.PI / 2], seg: 5 }))); } },
       L: lv < 3
         ? { at: [-0.2, 0.67, 0.1], turn: [0.3, 0, 0.6], hold: () => b.limb([[0, -0.03, 0], [-0.02, 0.06, -0.06], [-0.05, 0.09, -0.14]], [0.022, 0.026, 0.04], leather(0x8a5c30, 0xb07c46)) }
-        : { at: [-0.33, 0.47, 0.17], turn: [0.7, 0, 0.45], hold: () => item.sabre(b, { len: god ? 0.56 : saint ? 0.44 : 0.34, blade: saint ? gold(0xf0a828, 0xfff0b0) : steel(), rune: god ? 0xff5a7a : saint ? 0xffffff : 0x8a9cff }) },
+        : { at: [-0.33, 0.47, 0.17], turn: [0.7, 0, 0.45], hold: () => item.sabre(b, { len: way ? 0.66 : god ? 0.56 : saint ? 0.44 : 0.34, blade: saint ? gold(0xf0a828, 0xfff0b0) : steel(), rune: way ? 0x4affc0 : god ? 0xff5a7a : saint ? 0xffffff : 0x8a9cff }) },
       head() {
         const mask = [cloth(0x2a211c), cloth(0x15101f), cloth(0x6a1218, 0x9a2028), cloth(0x0c0d1a), gold(0xe8a82a, 0xffe08a)][lv];
         b.lathe([[0.186, -0.052], [0.205, -0.01], [0.203, 0.05]], mask, [0, 0.8, 0.0], { from: -1.45, arc: 2.9, seg: 20 }); // 眼罩
@@ -156,12 +68,12 @@ export const UNIT_MODELS = {
           b.torus(0.2, 0.016, cloth(0x8a1a22, 0xc83a3a), [0, 1.055, -0.028], { r: [Math.PI / 2 - 0.12, 0, 0] });
         }
         if (saint) {
-          hair.long(b, god ? 0xfff0c0 : 0xf4f0ff, false, god ? 0xffb83a : 0xb8a8ec, god ? 0.6 : 0.5);
-          hat.crown(b, 0.215, 0.955, gold(), god ? 0xff3a5a : 0xa04aff);
+          hair.long(b, way ? 0xffffff : god ? 0xfff0c0 : 0xf4f0ff, false, way ? 0xffe6a0 : god ? 0xffb83a : 0xb8a8ec, way ? 0.68 : god ? 0.6 : 0.5);
+          hat.crown(b, 0.215, 0.955, gold(), way ? 0x2affb0 : god ? 0xff3a5a : 0xa04aff);
           if (god) { // 高一层的皇冠，脑后一圈金币光轮
             ring(5, (x, z) => b.cone(0.03, 0.2, gold(0xf0a828, 0xfff0b0), [x * 0.2, 0.985, z * 0.2], { seg: 6 }), Math.PI / 2);
-            b.gem(0.05, light(0xff3a5a, 0xffd0d8), [0, 1.03, 0.215], { s: [0.8, 1.3, 0.7] });
-            b.group({ p: [0, 0.98, -0.2] }, () => {
+            b.gem(0.05, way ? light(0x2affb0, 0xe0fff4) : light(0xff3a5a, 0xffd0d8), [0, 1.03, 0.215], { s: [0.8, 1.3, 0.7] });
+            if (!way) b.group({ p: [0, 0.98, -0.2] }, () => {
               b.torus(0.34, 0.016, light(0xffc83a, 0xfff6c0), [0, 0, 0]);
               b.torus(0.27, 0.008, light(0xffe27a, 0xffffff), [0, 0, 0]);
               ring(12, (x, y, i, a) => (i % 2 ? b.cone(0.03, 0.15, light(0xffc83a, 0xfff6c0), [x * 0.335, y * 0.335, 0], { r: [0, 0, a - Math.PI / 2], seg: 5 }) : coin(b, [x * 0.34, y * 0.34, 0.01], 0.05, { r: [Math.PI / 2, 0, 0] })));
@@ -181,15 +93,20 @@ export const UNIT_MODELS = {
       });
     } else {
       sides((s) => { b.lathe([[0.012, -0.05], [0.042, -0.035], [0.045, 0.005], [0.018, 0.04], [0.026, 0.055]], leather(0x9a6a34, 0xd8a458), [s * 0.155, 0.37, 0.075], { seg: 10 }); coin(b, [s * 0.155, 0.43, 0.075], 0.022, { r: [0.9, 0, 0.3] }); });
-      sides((s) => b.group({ swing: ['sway', 0.45, [0, 0.68, 0]] }, () => b.limb([[s * 0.06, 0.68, -0.1], [s * 0.2, 0.62, -0.24], [s * 0.3, 0.52, -0.3], [s * 0.44, 0.46, -0.36]], [0.032, 0.046, 0.04, 0.006], saint ? satin(0xc01a4a, 0xff6a8a) : cloth(0x2a2a5a, 0x5a5ac0), { s: [1, 1, 0.8], rings: 10 })));
+      sides((s) => b.group({ swing: ['sway', 0.45, [0, 0.68, 0]] }, () => b.limb([[s * 0.06, 0.68, -0.1], [s * 0.2, 0.62, -0.24], [s * 0.3, 0.52, -0.3], [s * 0.44, 0.46, -0.36]], [0.032, 0.046, 0.04, 0.006], way ? satin(0x0e6a50, 0x4af0b8) : saint ? satin(0xc01a4a, 0xff6a8a) : cloth(0x2a2a5a, 0x5a5ac0), { s: [1, 1, 0.8], rings: 10 })));
     }
     if (lv === 2) pile(b, [0.32, 0.02, 0.2], 5);
     if (lv === 3) { pile(b, [0.33, 0.02, 0.18], 9); pile(b, [-0.34, 0.02, 0.1], 5); }
-    if (saint) { pile(b, [0.35, 0.02, 0.16], 10); pile(b, [-0.36, 0.02, 0.12], 8); orbit(b, god ? 9 : 6, god ? 0.56 : 0.5, 0.42, 1.2, () => coin(b, [0, 0, 0], 0.062, { r: [Math.PI / 2, 0, 0] })); }
+    if (saint) { pile(b, [0.35, 0.02, 0.16], 10); pile(b, [-0.36, 0.02, 0.12], 8); orbit(b, way ? 12 : god ? 9 : 6, way ? 0.62 : god ? 0.56 : 0.5, 0.42, 1.2, () => coin(b, [0, 0, 0], 0.062, { r: [Math.PI / 2, 0, 0] })); }
     if (god) {
-      sides((s) => wing(b, s, flowGold(0xb4640a, 0xf6b030), { ...GOD_WING, feather: true, tip: flowLight(0xd8820e, 0xffc242) }));
+      sides((s) => wing(b, s, way ? flowGold(0xd89a2a, 0xfff0b8) : flowGold(0xb4640a, 0xf6b030), { ...GOD_WING, feather: true, tip: way ? flowLight(0xffc64a, 0xffffff) : flowLight(0xd8820e, 0xffc242) }));
+      if (way) { // 再加上下两对，凑成六翼
+        greatCoin(b, [0, 1.12, -0.3], 0.42);
+        sides((s) => b.group({ p: [s * 0.16, 0.86, -0.4], r: [0, 0, s * 0.36] }, () => wing(b, s, flowGold(0xe8d8b0, 0xffffff), { p: [0.02, 0, 0], size: 1.36, amp: 0.13, tilt: 0.12, feather: true, tip: flowLight(0xffe08a, 0xffffff) })));
+        sides((s) => b.group({ p: [s * 0.05, 0.52, -0.22], r: [0, 0, -s * 0.62] }, () => wing(b, s, flowGold(0xe8d8b0, 0xffffff), { p: [0.02, 0, 0], size: 0.86, amp: 0.24, tilt: 0.3, feather: true, tip: flowLight(0xffe08a, 0xffffff) })));
+      }
       pile(b, [0.12, 0.02, 0.36], 7); pile(b, [-0.16, 0.02, 0.35], 6);
-      rune(b, 0.36, 0.014, 0xffc83a);
+      rune(b, 0.36, 0.014, way ? 0x4affc0 : 0xffc83a);
       for (const [x, z, c] of [[0.24, 0.31, 0xff3a5a], [-0.27, 0.28, 0x3ac8ff], [0.39, 0.02, 0x4affa0]]) b.gem(0.038, light(c, 0xffffff), [x, 0.05, z], { s: [0.8, 1.2, 0.8] });
     }
   },
@@ -976,14 +893,14 @@ export const UNIT_MODELS = {
 };
 
 // ---- 底座：品质越高越讲究，升级后加镶边、宝石和发光的符文 ----
-export const RARITY_SCALE = { white: 1, blue: 1.06, gold: 1.13, red: 1.22 };
+export const RARITY_SCALE = { white: 1, blue: 1.06, gold: 1.13, red: 1.22, hidden: 1.36 };
 export const BASE_HEIGHT = 0.12;
-const RARITY_PAINT = { white: 0xe9e6dc, blue: 0x3f9dff, gold: 0xffc02a, red: 0xff3b3b };
+const RARITY_PAINT = { white: 0xe9e6dc, blue: 0x3f9dff, gold: 0xffc02a, red: 0xff3b3b, hidden: 0xff8af6 };
 
 function pedestal(b, rarity, k) { // k：0 初始，1 满级
   const lit = light(RARITY_PAINT[rarity]);
-  const body = { white: stone(0x6f7684, 0xb4bac6), blue: stone(0x34466a, 0x7f9ac8), gold: stone(0x5c4628, 0xc8a060), red: stone(0x43202c, 0x8a3a44) }[rarity];
-  const rim = k > 0 ? (k === 1 || rarity === 'gold' || rarity === 'red' ? gold() : steel(0x8a94a8, 0xd0d8e6)) : null;
+  const body = { white: stone(0x6f7684, 0xb4bac6), blue: stone(0x34466a, 0x7f9ac8), gold: stone(0x5c4628, 0xc8a060), red: stone(0x43202c, 0x8a3a44), hidden: stone(0x2a1a4c, 0x7a58c0) }[rarity];
+  const rim = k > 0 ? (k === 1 || rarity !== 'white' && rarity !== 'blue' ? gold() : steel(0x8a94a8, 0xd0d8e6)) : null;
   const seg = rarity === 'white' ? 12 : 20;
   b.lathe([[0, 0], [0.45, 0], [0.462, 0.012], [0.462, 0.034], [0.45, 0.046], [0.425, 0.052], [0.415, 0.095], [0.4, BASE_HEIGHT - 0.008], [0.385, BASE_HEIGHT], [0, BASE_HEIGHT]], body, [0, 0, 0], { sharp: true, seg, edges: [1, 3, 7] });
   b.torus(0.424, 0.009 + k * 0.006, lit, [0, 0.074, 0], { r: [Math.PI / 2, 0, 0] });
@@ -992,6 +909,10 @@ function pedestal(b, rarity, k) { // k：0 初始，1 满级
     b.torus(0.456, 0.0165, rim, [0, 0.022, 0], { r: [Math.PI / 2, 0, 0] });
     b.torus(0.392, 0.0095, rim, [0, BASE_HEIGHT, 0], { r: [Math.PI / 2, 0, 0] });
     ring(4, (x, z, i, a) => { b.block(0.1, 0.085, 0.05, rim, [x * 0.442, 0.055, z * 0.442], { r: [0, Math.PI / 2 - a, 0] }); b.gem(0.026, lit, [x * 0.472, 0.058, z * 0.472], { s: [1, 1.3, 1] }); }, Math.PI / 4);
+  }
+  if (rarity === 'hidden') { // 隐藏卡：外圈多一道流光和四块紫晶
+    b.torus(0.484, 0.011, flowLight(0xc84af0, 0xffe0ff), [0, 0.05, 0], { r: [Math.PI / 2, 0, 0], seg: 44 });
+    ring(4, (x, z) => b.lathe([[0, 0], [0.034, 0], [0.042, 0.05], [0.03, 0.12], [0, 0.17]], ice(0xb04af0, 0xffe4ff), [x * 0.47, 0.05, z * 0.47], { sharp: true, seg: 6, r: [z * 0.35, 0, -x * 0.35] }), Math.PI / 4);
   }
   if (k === 1) {
     b.torus(0.33, 0.007, lit, [0, BASE_HEIGHT + 0.003, 0], { r: [Math.PI / 2, 0, 0] });
@@ -1004,7 +925,7 @@ function pedestal(b, rarity, k) { // k：0 初始，1 满级
 export function sculptUnit(id, level = 0, detail = 0.62) {
   const b = new Sculpt(detail);
   const max = maxLevel(id);
-  pedestal(b, level > max ? 'gold' : UNITS[id].rarity, Math.min(1, level / max));
-  b.group({ p: [0, BASE_HEIGHT, 0] }, () => UNIT_MODELS[id](b, level));
+  pedestal(b, level > max ? 'gold' : UNITS[id].rarity, level >= max ? 1 : level / max);
+  b.group({ p: [0, BASE_HEIGHT, 0] }, () => (UNIT_MODELS[id] || HIDDEN_MODELS[id])(b, level));
   return b;
 }
