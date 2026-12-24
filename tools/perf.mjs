@@ -3,7 +3,8 @@
 import { createScene } from '../src/view/scene.js';
 import { createHud } from '../src/view/hud.js';
 import { createGame } from '../src/core/game.js';
-import { ENEMIES, PADS } from '../src/core/config.js';
+import { ENEMIES } from '../src/core/config.js';
+import { FIRST_MAP, MAPS } from '../src/core/maps.js';
 import { UNITS, maxLevel } from '../src/core/units.js';
 
 const FRAMES = Number(process.argv[2]) || 180;

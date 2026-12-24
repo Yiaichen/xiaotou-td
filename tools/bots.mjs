@@ -1,13 +1,13 @@
 // 自动玩家：用几种打法批量跑局，看数值是否平衡。
-//   node tools/bots.mjs [局数] [难度]    各打法的通关率，难度 easy、hard 或 hell
+//   node tools/bots.mjs [局数] [难度] [地图]   各打法的通关率，难度 easy、hard 或 hell（无尽模式），地图见 maps.js
 //   node tools/bots.mjs units [局数]    每个单位单独的强度
 import { pathToFileURL } from 'node:url';
 import { createGame, countSynergies } from '../src/core/game.js';
-import { ENEMIES, MODES, PADS, RULES } from '../src/core/config.js';
+import { ENEMIES, MODES, RULES, lastWaveOf } from '../src/core/config.js';
+import { FIRST_MAP, MAPS } from '../src/core/maps.js';
 import { UNITS, UNIT_IDS } from '../src/core/units.js';
 
-// 靠中间的位置能打到更多路段
-const PAD_ORDER = [5, 6, 4, 2, 10, 7, 3, 9, 1, 11, 0, 8];
+const padsOf = (g) => MAPS[g.state.map].best; // 好位置在前
 const WORTH = { white: 1, blue: 2.4, gold: 4.1, red: 7.8 }; // 各品质 1 级的大致战力
 export const TUNE = { synergy: 0.05, thieves: 3, refresh: 1.04, save: 1.12, ahead: 3, patience: 0.75 };
 const towers = (g) => g.state.towers.filter(Boolean);
@@ -41,7 +41,7 @@ function potential(g, hand, budget, cards) {
   const picks = hand.map((id) => UNITS[id]).filter((u) => u.id !== 'thief' && u.role !== 'support' && cards(u));
   let room = state.popCap - g.popUsed();
   let bought = state.popBought;
-  let empty = PADS.length - towers(g).length;
+  let empty = g.state.towers.length - towers(g).length;
   let total = 0;
   const power = (t) => WORTH[t.u.rarity] * t.u.power[t.level];
   for (;;) {
@@ -120,7 +120,7 @@ function invest(g, { synergy, cards = () => true, hold = false }) {
     if (!id || !cards(UNITS[id])) return;
     const u = UNITS[id];
     if (id === 'thief' && have.includes(id)) return; // 小偷由各打法自己决定造几个
-    for (const pad of PAD_ORDER) {
+    for (const pad of padsOf(g)) {
       const old = state.towers[pad];
       const need = g.popUsed() - (old ? UNITS[old.type].pop : 0) + u.pop - state.popCap;
       const gain = value(id, old?.type) - (old ? value(old.type) * u.power[Math.min(2, old.level)] : 0);
@@ -146,7 +146,7 @@ function invest(g, { synergy, cards = () => true, hold = false }) {
   const perWave = 1 + killIncome(state, 2) / 2;
   for (const o of options) { // 买不起的要等，等得越久越不划算；打完了还攒不够的不考虑
     const wait = Math.max(0, o.price - state.gold) / perWave;
-    o.rate = wait > state.plan.length - state.wave ? 0 : o.rate * TUNE.patience ** wait;
+    o.rate = wait > lastWaveOf(state.mode) - state.wave ? 0 : o.rate * TUNE.patience ** wait;
   }
   options.sort((a, b) => b.rate - a.rate);
   const best = have.length ? options[0] : options.find((o) => o.price <= state.gold); // 场上没人就先上买得起的
@@ -157,10 +157,10 @@ function thiefFarm(g, count) {
   const { state } = g;
   const pads = state.towers.flatMap((t, i) => (t && t.type === 'thief' ? [i] : []));
   const guards = towers(g).length - pads.length;
-  const total = state.plan.length;
+  const total = lastWaveOf(state.mode);
   if (state.wave < 6 && pads.length < count && guards > pads.length) {
     const slot = state.hand.indexOf('thief');
-    const pad = PAD_ORDER.find((p) => !state.towers[p]);
+    const pad = padsOf(g).find((p) => !state.towers[p]);
     if (slot >= 0 && pad !== undefined) { if (g.popUsed() >= state.popCap && g.popPrice() <= RULES.popStep * 2) { g.buyPop(); return; } if (g.build(pad, slot).ok) return; }
   }
   if (guards > 1 && state.wave < total - 5) for (const pad of pads) if (state.towers[pad].level < Math.min(4, state.wave - 1) && g.upgrade(pad).ok) return;
@@ -178,12 +178,12 @@ function saints(g) {
   const thieves = field.filter((o) => o.id === 'thief');
   const guards = field.filter((o) => o.id !== 'thief');
   const free = state.popCap - g.popUsed();
-  const empty = PAD_ORDER.find((p) => !state.towers[p]);
+  const empty = padsOf(g).find((p) => !state.towers[p]);
   const seat = state.hand.indexOf('thief');
   if (thieves.length < 3 && guards.length && free >= 1 && state.wave < 9 && empty !== undefined && seat >= 0) { g.build(empty, seat); return; }
   const now = guards.reduce((n, o) => n + strength(o.id, o.level), 0) + thieves.reduce((n, o) => n + strength('thief', o.level) * (o.level > 3 ? 2.5 : 1), 0);
   const calm = now > 26 * 1.32 ** state.wave && (state.lives >= 12 || guards.length > 2);
-  if (calm && state.wave < state.plan.length - 3) {
+  if (calm && state.wave < lastWaveOf(state.mode) - 3) {
     const next = thieves.filter((o) => o.level < 4).sort((a, b) => b.level - a.level)[0];
     if (next) { g.upgrade(next.pad); return; }
   }
@@ -227,9 +227,9 @@ export const BOTS = {
     const pad = g.state.towers.findIndex((t) => t && t.type === 'thief');
     if (pad < 0 && g.state.wave < 5) {
       const slot = g.state.hand.indexOf('thief');
-      if (slot >= 0 && towers(g).length > 0 && (g.build(PAD_ORDER.find((p) => !g.state.towers[p]), slot).ok || g.popUsed() < g.state.popCap)) return;
+      if (slot >= 0 && towers(g).length > 0 && (g.build(padsOf(g).find((p) => !g.state.towers[p]), slot).ok || g.popUsed() < g.state.popCap)) return;
     }
-    if (pad >= 0 && towers(g).length > 2 && g.state.wave < g.state.plan.length - 5 && g.state.towers[pad].level < Math.min(4, g.state.wave - 1)) {
+    if (pad >= 0 && towers(g).length > 2 && g.state.wave < lastWaveOf(g.state.mode) - 5 && g.state.towers[pad].level < Math.min(4, g.state.wave - 1)) {
       if (g.upgrade(pad).ok) return;
     }
     invest(g, { synergy: true, hold: pad < 0 && g.state.wave < 2 && g.state.hand.includes('thief') }); // 小偷上场之前先别换牌
@@ -240,7 +240,7 @@ export const BOTS = {
   hunter(g) {
     const { state } = g;
     const pad = state.towers.findIndex((t) => t && t.type === 'thief');
-    if (pad >= 0 && towers(g).length > 2 && state.wave < state.plan.length - 5 && state.towers[pad].level < Math.min(4, state.wave - 1) && g.upgrade(pad).ok) return;
+    if (pad >= 0 && towers(g).length > 2 && state.wave < lastWaveOf(state.mode) - 5 && state.towers[pad].level < Math.min(4, state.wave - 1) && g.upgrade(pad).ok) return;
     const big = (u) => u.rarity === 'gold' || u.rarity === 'red';
     const seat = state.hand.some((id) => id && big(UNITS[id]) && !towers(g).some((t) => t.type === id));
     if (state.wave < 4 || towers(g).length < 4 || (seat && state.gold > 250)) { invest(g, { synergy: true }); return; }
@@ -254,11 +254,11 @@ export const BOTS = {
   // 乱点
   random(g, rnd) {
     const r = rnd();
-    if (r < 0.4) g.build(Math.floor(rnd() * PADS.length), Math.floor(rnd() * 6));
-    else if (r < 0.75) g.upgrade(Math.floor(rnd() * PADS.length));
+    if (r < 0.4) g.build(Math.floor(rnd() * g.state.towers.length), Math.floor(rnd() * 6));
+    else if (r < 0.75) g.upgrade(Math.floor(rnd() * g.state.towers.length));
     else if (r < 0.87) g.buyPop();
     else if (r < 0.98) g.refresh();
-    else g.sell(Math.floor(rnd() * PADS.length));
+    else g.sell(Math.floor(rnd() * g.state.towers.length));
   },
 };
 
@@ -273,12 +273,13 @@ export function spam(id) {
   };
 }
 
-export function playGame(botName, seed, mode = 'easy') {
+const MOST = 400; // 无尽模式最多看到第几波，还没输就算卡住
+export function playGame(botName, seed, mode = 'easy', map = FIRST_MAP) {
   const bot = BOTS[botName] || spam(botName);
-  const g = createGame(seed, mode);
+  const g = createGame(seed, mode, map);
   let r = seed * 7919 + 1;
   const rnd = () => { r = (r * 16807) % 2147483647; return r / 2147483647; };
-  for (let tick = 0; tick < 1600 * (g.state.plan.length / 15) && !['won', 'lost'].includes(g.state.phase); tick++) {
+  for (let tick = 0; tick < 1600 * (Math.min(MOST, lastWaveOf(mode)) / 15) && !['won', 'lost'].includes(g.state.phase); tick++) {
     if (g.state.phase === 'relic' && bot.chest) { bot.chest(g); g.update(0.01); continue; }
     if (g.state.phase === 'relic') g.pickRelic(Math.floor(rnd() * 3));
     bot(g, rnd);
@@ -289,8 +290,8 @@ export function playGame(botName, seed, mode = 'easy') {
   return g;
 }
 
-export function survey(botName, games, { from = 1, mode = 'easy' } = {}) {
-  const runs = Array.from({ length: games }, (_, i) => playGame(botName, from + i, mode).state);
+export function survey(botName, games, { from = 1, mode = 'easy', map = FIRST_MAP } = {}) {
+  const runs = Array.from({ length: games }, (_, i) => playGame(botName, from + i, mode, map).state);
   const avg = (f) => runs.reduce((n, s) => n + f(s), 0) / games;
   return {
     win: avg((s) => (s.phase === 'won' ? 1 : 0)), wave: avg((s) => s.wave), stolen: avg((s) => s.stolen),
@@ -308,13 +309,17 @@ export function benchUnit(id, level = 1) {
     g.state.gold = 1e6; g.state.popCap = 99; g.state.hand[0] = type; g.build(pad, 0);
     for (let i = 0; i < lv; i++) g.upgrade(pad);
   };
-  put(5, id, level);
-  for (const p of [4, 6]) put(p, 'archer', 1);
+  const { pads, best } = MAPS[g.state.map];
+  const [mid] = best;
+  const far = (p) => Math.hypot(pads[p][0] - pads[mid][0], pads[p][1] - pads[mid][1]);
+  const beside = [...best].sort((a, b) => far(a) - far(b)).slice(1, 3);
+  put(mid, id, level);
+  for (const p of beside) put(p, 'archer', 1);
   g.state.lives = 1e6;
   g.state.gold = 0;
   for (let i = 0; i < 1000 && g.state.wave < 9; i++) { if (g.state.phase === 'relic') { g.state.relicOffer[0] = 'repair'; g.pickRelic(0); } g.update(0.25); g.takeEvents(); }
   MODES.easy.hp = hp;
-  const [me, a, b] = [5, 4, 6].map((p) => g.state.towers[p].dealt || 0);
+  const [me, a, b] = [mid, ...beside].map((p) => g.state.towers[p].dealt || 0);
   return { own: me, team: me + a + b, gold: g.state.stolen };
 }
 
@@ -329,8 +334,9 @@ if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
   } else {
     const games = Number(process.argv[2]) || 100;
     const mode = process.argv[3] || 'easy';
+    const map = process.argv[4] || FIRST_MAP;
     for (const name of Object.keys(BOTS)) {
-      const s = survey(name, games, { mode });
+      const s = survey(name, games, { mode, map });
       console.log(`${name.padEnd(10)} 通关 ${(s.win * 100).toFixed(0).padStart(3)}%  平均到第 ${s.wave.toFixed(1)} 波  偷到 ${s.stolen.toFixed(0)}  剩血 ${s.lives.toFixed(1)}  时长 ${s.time.toFixed(0)}s  卡住 ${s.stuck}`);
     }
   }

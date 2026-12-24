@@ -3,7 +3,7 @@
 import { PITCH, drawRows, scrollLimit } from '../view/ranklist.js';
 
 const KEY = 'stolen'; // 微信后台“排行榜配置”里的唯一标识也填这个
-const MODE = { easy: '简单', hard: '困难', hell: '地狱' };
+const MODE = { easy: '简单', hard: '困难', hell: '无尽' };
 const sheet = wx.getSharedCanvas();
 const g = sheet.getContext('2d');
 const faces = {}; // 头像地址 → 图片，加载好之前是 null

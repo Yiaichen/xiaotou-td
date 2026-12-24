@@ -73,6 +73,7 @@ function grainTexture(n = 128) {
   return map;
 }
 const uniforms = { uSun: { value: SUN }, uGamma: { value: 0 }, uGrain: { value: grainTexture() } };
+export const GRAIN_MAP = uniforms.uGrain; // 地面的水波、云影也用这张噪声图
 
 const MOTION = `
 attribute vec4 aSwing;

@@ -72,6 +72,11 @@ test('打完整局，每个事件都有对应的声音', () => {
   assert.ok(used.size > Object.keys(SOUNDS).length * 0.6, `整局只用到 ${used.size} 种声音`);
 });
 
+test('移动单位有声音：跳起一声，落地一声', () => {
+  const list = createCues()({ type: 'move', pad: 1, from: 2, unit: 'archer' }, 0);
+  assert.ok(list.length === 2 && list.every((c) => SOUNDS[c.name]) && list[1].delay > 0.2);
+});
+
 test('26 个单位攻击都有声音', () => {
   for (const id of UNIT_IDS) {
     const cues = createCues();

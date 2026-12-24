@@ -3,7 +3,7 @@ import {
   AddEquation, CanvasTexture, Color, CustomBlending, InstancedMesh, Matrix4, MeshBasicMaterial,
   OneFactor, OneMinusSrcAlphaFactor, PlaneGeometry, Quaternion, SRGBColorSpace, Vector3, DoubleSide,
 } from '../../vendor/three/three.module.js';
-import { PADS } from '../core/config.js';
+import { FIRST_MAP, MAPS, MOST_PADS } from '../core/maps.js';
 import { RARITY, SYNERGIES, UNITS, maxLevel, nameAt, isFused } from '../core/units.js';
 import { Batch, flush } from './actors.js';
 import { ARROW, createLetters } from './letters.js';
@@ -142,6 +142,7 @@ const TEXTURES = {
 };
 
 export function createFx(scene, camera, createCanvas) {
+  let { pads } = MAPS[FIRST_MAP]; // 石台的位置，换地图时跟着换
   const maps = {};
   // 纯叠加的光在亮草地上会发白，看不出颜色；所以先按 cover 压暗底色，再把光加上去。颜色越暗压得越少，淡出时不会留黑边
   const glowing = (map, cover) => {
@@ -175,7 +176,7 @@ export function createFx(scene, camera, createCanvas) {
   const rand = (a, b) => a + Math.random() * (b - a);
   const height = (id) => BASE_HEIGHT + 0.62 * RARITY_SCALE[UNITS[id].rarity];
   let towers = [];
-  const muzzle = (pad) => ({ x: PADS[pad][0], y: towers[pad] ? height(towers[pad].type) : 0.7, z: PADS[pad][1] });
+  const muzzle = (pad) => ({ x: pads[pad][0], y: towers[pad] ? height(towers[pad].type) : 0.7, z: pads[pad][1] });
   const maxed = (t) => !!t && t.level >= maxLevel(t.type);
   const unitOf = (e) => (e.pad === undefined ? null : towers[e.pad]);
 
@@ -239,7 +240,7 @@ export function createFx(scene, camera, createCanvas) {
     texts.push(t);
     return t;
   }
-  const tally = PADS.map(() => null); // 每个位置最近一次偷钱的飘字，几枚金币前后脚命中就加在同一个数上
+  const tally = Array.from({ length: MOST_PADS }, () => null); // 每个位置最近一次偷钱的飘字，几枚金币前后脚命中就加在同一个数上
   function drawTexts(dt) {
     texts = texts.filter((t) => { t.t += dt; return t.t < t.life; });
     letters.begin();
@@ -433,13 +434,13 @@ export function createFx(scene, camera, createCanvas) {
     split(e) { const at = { x: e.x, y: 0.3, z: e.z }; wave({ ...at, y: 0.12 }, 0.9, 0x6af09a, 0.4); sparks(12, at, 0x8affb0, { speed: 2, up: 3.4, size: 0.3 }); },
     crit(e) { popup({ x: e.x, y: 1.05, z: e.z }, `${e.amount}!`, '#ff6a4a', Math.min(1.35, 0.8 + e.amount / 1500), 0.6); },
     build(e) {
-      const at = { x: PADS[e.pad][0], y: 0.15, z: PADS[e.pad][1] };
+      const at = { x: pads[e.pad][0], y: 0.15, z: pads[e.pad][1] };
       const c = new Color(RARITY[e.rarity].color).getHex();
       wave(at, 0.95, c, 0.5); rune(at, 0.75, c, 0.8); sparks(12, at, c, { speed: 1.3, up: 3.2, life: 0.6 }); smoke(4, at, 0xc8bca8, 0.32);
       if (e.rarity === 'gold' || e.rarity === 'red') { beam({ ...at, y: 6 }, at, c, e.rarity === 'red' ? 1.5 : 1, 0.75); wave(at, 1.7, c, 0.8); sparks(20, at, c, { speed: 2.4, up: 5, life: 0.9, size: 0.3 }); }
     },
     upgrade(e) { // 变身：光柱、旋转上升的光点；满级再加一轮
-      const at = { x: PADS[e.pad][0], y: 0.2, z: PADS[e.pad][1] };
+      const at = { x: pads[e.pad][0], y: 0.2, z: pads[e.pad][1] };
       const c = new Color(RARITY[UNITS[e.unit].rarity].color).getHex();
       const saint = e.top && e.unit === 'thief';
       wave(at, 1, 0xffd84a, 0.5); rune(at, 0.75, 0xffc83a, 0.7); flash({ ...at, y: 0.7 }, 0xfff0c0, 2.2, 0.32);
@@ -455,15 +456,15 @@ export function createFx(scene, camera, createCanvas) {
     },
     fusing(e) { // 三圣归一：另外两个化成金光飞过来
       const to = { ...muzzle(e.pad), y: 0.9 };
-      for (const pad of [e.pad, ...e.from]) { const at = { x: PADS[pad][0], y: 0.2, z: PADS[pad][1] }; rune(at, 0.85, 0xffc83a, 1); beam({ ...at, y: 5 }, at, 0xffd84a, 0.9, 0.8); }
+      for (const pad of [e.pad, ...e.from]) { const at = { x: pads[pad][0], y: 0.2, z: pads[pad][1] }; rune(at, 0.85, 0xffc83a, 1); beam({ ...at, y: 5 }, at, 0xffd84a, 0.9, 0.8); }
       for (const pad of e.from) {
         const at = muzzle(pad);
         for (let i = 0; i < 26; i++) add('glow', { x: at.x + rand(-0.35, 0.35), y: rand(0.2, 1.3), z: at.z + rand(-0.25, 0.25), to, life: rand(0.5, 0.95), size: rand(0.24, 0.5), color: i % 3 ? 0xffc83a : 0xb04aff });
       }
     },
     fuse(e) {
-      const at = { x: PADS[e.pad][0], y: 0.2, z: PADS[e.pad][1] };
-      for (const pad of e.from) { const p = { x: PADS[pad][0], y: 0.4, z: PADS[pad][1] }; smoke(5, p, 0xf0dca0, 0.45); sparks(12, p, 0xffc83a, { up: 3.4 }); debris(5, p, 0, { bit: 'coin', size: 0.18, up: 4 }); }
+      const at = { x: pads[e.pad][0], y: 0.2, z: pads[e.pad][1] };
+      for (const pad of e.from) { const p = { x: pads[pad][0], y: 0.4, z: pads[pad][1] }; smoke(5, p, 0xf0dca0, 0.45); sparks(12, p, 0xffc83a, { up: 3.4 }); debris(5, p, 0, { bit: 'coin', size: 0.18, up: 4 }); }
       flash({ ...at, y: 0.9 }, 0xfff0c0, 3.6, 0.45);
       beam({ ...at, y: 7 }, at, 0xffc83a, 2.6, 1.1); beam({ ...at, y: 7 }, at, 0xff4a6a, 1.3, 1.3, null);
       for (const [r, c, life] of [[1.2, 0xffd84a, 0.5], [2.4, 0xff5a7a, 0.8], [3.8, 0xffe9a0, 1.1]]) wave(at, r, c, life);
@@ -472,7 +473,14 @@ export function createFx(scene, camera, createCanvas) {
       debris(34, { ...at, y: 1 }, 0, { bit: 'coin', size: 0.26, speed: 3, up: 7, last: 2.2 });
       popup(over(e.pad), nameAt(e.unit, e.level), '#ff9f1c', 1.7, 1.6);
     },
-    sell(e) { const at = { x: PADS[e.pad][0], y: 0.4, z: PADS[e.pad][1] }; smoke(7, at, 0xd8d0c0, 0.45); sparks(10, at, 0xffc83a, { up: 3 }); },
+    move(e) { // 原地一团烟，落地一圈光
+      const [from, to] = [e.from, e.pad].map((i) => ({ x: pads[i][0], y: 0.2, z: pads[i][1] }));
+      smoke(5, from, 0xd8d0c0, 0.4);
+      wave(to, 1, 0x7ec4ff, 0.55); rune(to, 0.75, 0x7ec4ff, 0.8);
+      for (let i = 0; i < 8; i++) add('glow', { x: from.x + rand(-0.2, 0.2), y: rand(0.3, 1), z: from.z + rand(-0.2, 0.2), to: { ...to, y: 0.6 }, life: rand(0.3, 0.45), size: 0.26, color: 0x9fd8ff });
+      tally[e.pad] = null; // 金币数字从新位置重新累计
+    },
+    sell(e) { const at = { x: pads[e.pad][0], y: 0.4, z: pads[e.pad][1] }; smoke(7, at, 0xd8d0c0, 0.45); sparks(10, at, 0xffc83a, { up: 3 }); },
     cast(e) {
       const at = muzzle(e.pad);
       const { rarity, faction } = UNITS[e.unit];
@@ -483,7 +491,7 @@ export function createFx(scene, camera, createCanvas) {
       if (maxed(towers[e.pad])) { rune({ ...at, y: 0.22 }, 1.25, c, 1.1); wave({ ...at, y: 0.2 }, 1.5, c, 0.6); beam({ ...at, y: 4.5 }, { ...at, y: 0.2 }, c, 0.9, 0.5); }
       popup(over(e.pad, 0.45), e.name, RARITY[rarity].color, 1.12, 1);
     },
-    synergy(e) { const c = new Color(SYNERGIES[e.tag].color).getHex(); towers.forEach((t, i) => { if (!t) return; const u = UNITS[t.type]; if (u.faction === e.tag || u.role === e.tag) { const at = { x: PADS[i][0], y: 0.18, z: PADS[i][1] }; wave(at, 1.1, c, 0.7); beam({ ...at, y: 2.6 }, at, c, 0.7, 0.6); } }); },
+    synergy(e) { const c = new Color(SYNERGIES[e.tag].color).getHex(); towers.forEach((t, i) => { if (!t) return; const u = UNITS[t.type]; if (u.faction === e.tag || u.role === e.tag) { const at = { x: pads[i][0], y: 0.18, z: pads[i][1] }; wave(at, 1.1, c, 0.7); beam({ ...at, y: 2.6 }, at, c, 0.7, 0.6); } }); },
   };
 
   // ---- 每帧 ----
@@ -669,6 +677,7 @@ export function createFx(scene, camera, createCanvas) {
       drawPools(dt);
       drawTexts(dt);
     },
+    setPads(list) { pads = list; },
     clear() {
       for (const p of Object.values(pools)) p.items = [];
       chips = [];

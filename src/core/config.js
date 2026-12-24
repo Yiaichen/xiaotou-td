@@ -1,4 +1,4 @@
-// 对局规则、地图、怪物、波次、宝箱。单位数值在 units.js。
+// 对局规则、怪物、波次、宝箱。单位数值在 units.js，地图在 maps.js。
 import { saintsIn } from './units.js';
 
 export const STEP = 1 / 30;
@@ -20,6 +20,7 @@ export const RULES = {
   waveInterval: 18,
   specialEvery: 3, // 每几波一个特殊怪关卡，打完开宝箱
   relicRerolls: 1, // 每次开宝箱可以免费换几批
+  moveEvery: 60, // 同一个单位隔几秒才能再移动一次（对局里的时间，2 倍速时走得快一倍）
   critChance: 5,
   critDamage: 2,
 };
@@ -32,19 +33,6 @@ export const ODDS = [
   [13, 17, 32, 32, 19],
   [20, 6, 26, 38, 30],
   [34, 0, 16, 42, 42],
-];
-
-// 怪物行走路线（世界坐标 x, z）。镜头从 +z 方向俯视，z 越大越靠近屏幕下方。
-export const PATH = [
-  [-3.9, -4.2], [2.4, -4.2], [2.4, -1.4], [-2.4, -1.4],
-  [-2.4, 1.4], [2.4, 1.4], [2.4, 4.2], [-1.6, 4.2],
-];
-
-// 12 个位置，夹在来回的路中间，同一个单位能打到两段路。
-export const PADS = [
-  [-2.4, -2.8], [-1.2, -2.8], [0, -2.8], [1.2, -2.8],
-  [-1.2, 0], [0, 0], [1.2, 0], [2.4, 0],
-  [-2.4, 2.8], [-1.2, 2.8], [0, 2.8], [1.2, 2.8],
 ];
 
 // armor 是减伤百分比；elite 会吃“对精英和 Boss 伤害”，并减弱控制效果
@@ -84,7 +72,7 @@ export const SPECIALS = {
 const BASIC = ['shade', 'shell', 'hare', 'boar'];
 const ADVANCED = ['treant', 'crystal', 'slime', 'bull'];
 
-// 地狱难度每波随机一个特性，这一波的怪全都带上，名字、颜色、对策用上面 SPECIALS 里的。特殊怪本来就有自己的特性，不再叠加。
+// 无尽模式每波随机一个特性，这一波的怪全都带上，名字、颜色、对策用上面 SPECIALS 里的。特殊怪本来就有自己的特性，不再叠加。
 // armor 是加上去的（最多到 75）；speed、hp 是倍数；split 是裂成几只、每只剩几成生命；头领和大王数值不同的写在 elite 里
 export const TRAITS = {
   shade: { desc: '每次攻击有 40% 会打空', dodge: 40 },
@@ -99,7 +87,8 @@ export const TRAITS = {
 
 // 每组：[怪物, 数量, 间隔秒]。字符串 'special' 换成这一局抽到的特殊怪
 const S = 'special';
-// hp：怪物生命每波涨几倍，[到第几波为止, 倍数]；popMax：人口上限；traits：每波随机带一个特性
+// hp：怪物生命每波涨几倍，[到第几波为止, 倍数]；popMax：人口上限；traits：每波随机带一个特性。
+// endless：没有最后一波。写好的 waves 出完以后，由 waveBeyond 接着排，生命按 hpBeyond 接着涨
 export const MODES = {
   easy: {
     name: '简单', popMax: 26, hp: [[15, 1.26]],
@@ -158,8 +147,9 @@ export const MODES = {
       [['knight', 8, 0.5], ['boss', 1, 1], ['ogre', 6, 1.4]],
     ],
   },
-  hell: {
-    name: '地狱', popMax: 46, hp: [[15, 1.25], [22, 1.18], [30, 1.12], [50, 1.05]], traits: true,
+  hell: { // 原来叫“地狱”，存档里还用这个名字，别改
+    name: '无尽', endless: true, popMax: 46, hp: [[15, 1.25], [22, 1.18], [30, 1.12], [50, 1.05]], traits: true,
+    hpBeyond: { rate: 1.05, every: 10, extra: 1.1 }, // 每波涨 5%；每满 10 波，下一波（第 51、61、71……波）再额外涨 10%
     specials: [BASIC, ADVANCED],
     waves: [
       [['grunt', 8, 0.85]],
@@ -216,17 +206,33 @@ export const MODES = {
   },
 };
 
-// 宝箱效果。stack：可以重复拿，效果叠加；v：说明里的 {v}，按拿到时的局面算。
+// 无尽模式写好的波次出完以后，普通波照这几种轮着来。只数不再变多（手机画得动），靠生命、头领和大王越来越难
+const BEYOND = [
+  [['wolf', 30, 0.2], ['ogre', 17, 0.44]],
+  [['knight', 22, 0.32], ['imp', 26, 0.16]],
+  [['ogre', 21, 0.4], ['knight', 17, 0.35]],
+  [['grunt', 36, 0.17], ['knight', 20, 0.33]],
+  [['ogre', 22, 0.4], ['wolf', 22, 0.24]],
+];
+// 第 wave 波出什么，over 是超出写好的多少波。每 3 波还是特殊关；每 10 波大王来一次，越往后一次来得越多
+export function waveBeyond(wave, over) {
+  const chiefs = Math.min(8, 3 + Math.floor(over / 8));
+  const groups = wave % RULES.specialEvery === 0 ? [S, ['warlord', chiefs, 1.2]] : over % 4 === 0 ? [['warlord', chiefs + 4, 1.1], ['knight', 14, 0.4]] : [...BEYOND[over % BEYOND.length]];
+  return wave % 10 === 0 ? [groups[0], ['boss', Math.min(4, 1 + Math.floor(over / 20)), 2.5]] : groups; // 大王来的那波少带一半随从
+}
+export const lastWaveOf = (mode) => (MODES[mode].endless ? Infinity : MODES[mode].waves.length);
+
+// 宝箱效果。stack：可以重复拿，效果叠加，最多拿几次（几率到头的就不再出）；v：说明里的 {v}，按拿到时的局面算。
 // 说明分两行，每行最多 8 个汉字宽。数值写在 game.js 用到的地方，改的时候两边一起改
 export const RELICS = {
   // 金币和人手
-  steal: { name: '满载而归', desc: '每次偷金币\n25% 机会翻倍', stack: true },
-  extraCoin: { name: '巧手', desc: '每次偷金币\n多拿 1 枚', stack: true },
-  purse: { name: '金币袋', desc: '立刻得到\n{v} 金币', stack: true, v: ({ wave }) => 100 + 40 * wave },
-  popPlus: { name: '扩编', desc: '人口上限\n立刻 +2', stack: true },
+  steal: { name: '满载而归', desc: '每次偷金币\n25% 机会翻倍', stack: 4 },
+  extraCoin: { name: '巧手', desc: '每次偷金币\n多拿 1 枚', stack: Infinity },
+  purse: { name: '金币袋', desc: '立刻得到\n{v} 金币', stack: Infinity, v: ({ wave }) => 100 + 40 * wave },
+  popPlus: { name: '扩编', desc: '人口上限\n立刻 +2', stack: Infinity },
   cheapPop: { name: '招兵令', desc: '加人口价格\n-30%' },
   cheapRefresh: { name: '人脉', desc: '刷新塔卡\n价格减半' },
-  freeRefresh: { name: '新面孔', desc: '再送 2 次\n免费刷新', stack: true },
+  freeRefresh: { name: '新面孔', desc: '再送 2 次\n免费刷新', stack: Infinity },
   luck: { name: '慧眼识人', desc: '更容易刷出\n金色和红色' },
   bounty: { name: '悬赏令', desc: '打怪金币\n+40%' },
   interest: { name: '聚宝盆', desc: '每波开始时\n金币 +10%' },
@@ -237,18 +243,18 @@ export const RELICS = {
   fusion: { name: '三圣归一', desc: '3 个盗圣合成\n盗神，现有 {v} 个', v: ({ towers }) => saintsIn(towers).length }, // 没凑齐先留着，凑齐自动合成
 
   // 全队变强
-  atk: { name: '磨刀石', desc: '全体攻击\n+15%', stack: true },
-  haste: { name: '急行军', desc: '全体攻速\n+12%', stack: true },
-  combo: { name: '连击', desc: '攻击时 15% 机会\n再打一次', stack: true },
+  atk: { name: '磨刀石', desc: '全体攻击\n+15%', stack: Infinity },
+  haste: { name: '急行军', desc: '全体攻速\n+12%', stack: Infinity },
+  combo: { name: '连击', desc: '攻击时 15% 机会\n再打一次', stack: 5 },
   plain: { name: '平民英雄', desc: '白卡和蓝卡\n攻击 +35%' },
   team: { name: '团队精神', desc: '每个激活的羁绊\n全体攻击 +4%' },
-  space: { name: '少而精', desc: '每个空石台\n全体攻击 +3%' },
+  space: { name: '少而精', desc: '每两个空石台\n全体攻击 +3%' },
   trophy: { name: '战利品墙', desc: '每打倒 40 个怪\n全体攻击 +3%' },
   rich: { name: '财大气粗', desc: '钱越多攻击越高\n最多 +30%' }, // 每 100 金币 +3%
   range: { name: '鹰眼', desc: '全体射程\n+12%' },
-  mana: { name: '蓝水晶', desc: '全体回蓝速度\n+30%', stack: true },
+  mana: { name: '蓝水晶', desc: '全体回蓝速度\n+30%', stack: Infinity },
   charge: { name: '蓄势待发', desc: '每波开始时\n技能蓝量补满' },
-  crit: { name: '会心一击', desc: '全体暴击率\n+10%', stack: true },
+  crit: { name: '会心一击', desc: '全体暴击率\n+10%', stack: 9 },
   powder: { name: '加料火药', desc: '爆炸范围\n+20%' },
 
   // 对付怪
@@ -256,13 +262,13 @@ export const RELICS = {
   frostbite: { name: '冻伤', desc: '减速或冰冻的怪\n多受 25% 伤害' },
   venom: { name: '浓缩药粉', desc: '中毒和灼烧\n伤害 +50%' },
   finisher: { name: '乘胜追击', desc: '生命不到三成的怪\n多受 30% 伤害' },
-  king: { name: '擒王', desc: '对头领和大王\n伤害 +30%', stack: true },
+  king: { name: '擒王', desc: '对头领和大王\n伤害 +30%', stack: Infinity },
   firecracker: { name: '连环爆竹', desc: '每打倒 5 个怪\n最后那个会爆炸' },
   mud: { name: '泥泞小路', desc: '所有怪移速\n-10%' },
   cold: { name: '寒潮', desc: '每 20 秒冻住\n全场怪 1.5 秒' },
 
   // 守宝库
-  repair: { name: '加固宝库', desc: '宝库生命\n+5', stack: true },
+  repair: { name: '加固宝库', desc: '宝库生命\n+5', stack: Infinity },
   mason: { name: '修补匠', desc: '每波开始时\n宝库生命 +1' },
   lock: { name: '大铁锁', desc: '每波挡住第一个\n漏进来的小怪' },
 };

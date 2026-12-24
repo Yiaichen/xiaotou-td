@@ -18,13 +18,12 @@ import { FUSED, isFused } from './units.js';
 export const AURAS = { discountAura: 'discount', atkAura: 'atk', critAura: 'crit' };
 
 const byHp = (a, b) => b.hp - a.hp;
-const byProgress = (a, b) => b.d - a.d;
 
 export const PASSIVES = {
   steal: {
     attack(g, t, target) { // 主目标的第一枚照常射，这里只补其余的
       if (!g.maxed(t)) return;
-      const others = g.inRange(t).filter((e) => e !== target).sort(byProgress);
+      const others = g.inRange(t).filter((e) => e !== target).sort(g.nearest);
       if (isFused(t)) { // 盗神：最多 5 个怪，分三轮齐射，每轮每个怪一枚
         [target, ...others.slice(0, FUSED.targets - 1)].forEach((e, i) => {
           for (let n = i ? 0 : 1; n < FUSED.coins; n++) g.launch(t, e, { delay: 0.09 * n, side: true, echo: n > 0 });
@@ -37,7 +36,7 @@ export const PASSIVES = {
   mark: { hit: (g, t, e, v) => { e.markK = v / 100; e.markT = 3; } },
   multishot: {
     attack(g, t, target, v) { // 主箭照常射，其余的箭各找一个不同的怪，优先走得远的
-      const others = g.inRange(t).filter((e) => e !== target).sort(byProgress);
+      const others = g.inRange(t).filter((e) => e !== target).sort(g.nearest);
       for (const e of others.slice(0, v - 1)) g.launch(t, e, { side: true });
     },
   },

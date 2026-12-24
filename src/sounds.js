@@ -85,6 +85,7 @@ export function createCues() {
     fuse: () => [{ name: 'fuse' }],
     synergy: (e) => [{ name: 'synergy', rate: step((e.tier - 1) * 2), delay: 0.22 }],
     sell: () => [{ name: 'sell' }],
+    move: () => [{ name: 'refresh', rate: step(5) }, { name: 'build-white', rate: step(3), delay: 0.34 }], // 跳起、落地
     refresh: () => [{ name: 'refresh' }],
     pop: () => [{ name: 'pop' }],
     relicOffer: () => [{ name: 'relic-offer' }],

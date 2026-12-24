@@ -2,7 +2,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createGame } from '../src/core/game.js';
-import { ENEMIES, PADS, RELICS, RULES, relicDesc } from '../src/core/config.js';
+import { FIRST_MAP, MAPS, pointAt } from '../src/core/maps.js';
+import { ENEMIES, RELICS, RULES, relicDesc } from '../src/core/config.js';
 import { FUSED, UNITS, describeSkill, nameAt } from '../src/core/units.js';
 import { createCues, SOUNDS } from '../src/sounds.js';
 
@@ -35,8 +36,15 @@ function run(g, seconds, each) {
   for (let t = 0; t < seconds; t += 0.05) { g.state.waveTimer = Math.max(g.state.waveTimer, t ? 5 : 0); g.update(0.05); events.push(...g.takeEvents()); each?.(); }
   return events;
 }
-const CLOSE = 11.5; // 路上离 5 号石台最近的一处
 const step = (g) => { g.update(0.034); g.takeEvents(); };
+
+const { pads } = MAPS[FIRST_MAP];
+function nearestTo(pad) {
+  let best = null;
+  for (let d = 0; d < MAPS[FIRST_MAP].tracks[0].length; d += 0.05) { const p = pointAt(MAPS[FIRST_MAP], 0, d); const far = Math.hypot(p.x - pads[pad][0], p.z - pads[pad][1]); if (!best || far < best.far) best = { d, far }; }
+  return best.d;
+}
+const CLOSE = nearestTo(5); // 路上离 5 号石台最近的一处
 
 test('换一批：每次开箱免费换一次，换出来的三个和刚才的都不同，下次开箱又能换', () => {
   for (let seed = 1; seed <= 40; seed++) {
@@ -75,6 +83,13 @@ test('不能叠加的拿过不再出现；人口买满以后不出招兵令；�
     g.state.relicOffer.forEach((id) => seen.add(id));
   }
   assert.deepEqual([...seen].sort(), Object.keys(RELICS).filter((id) => RELICS[id].stack).sort());
+  // 能叠加但几率到头的（偷双倍、连击、暴击）拿满就不再出
+  for (const [id, k] of [['steal', 25], ['combo', 15], ['crit', 10]]) { assert.ok(RELICS[id].desc.includes(`${k}%`) && RELICS[id].stack * k <= 100, id); g.state.relics[id] = RELICS[id].stack; }
+  for (let i = 0; i < 100; i++) {
+    Object.assign(g.state, { phase: 'play', relicTaken: 0, wave: 3, waveTimer: 0 });
+    g.update(0.05);
+    assert.ok(!g.state.relicOffer.some((id) => ['steal', 'combo', 'crit'].includes(id)));
+  }
   const full = createGame(6);
   full.state.popBought = 99;
   for (let i = 0; i < 200; i++) {
@@ -145,7 +160,7 @@ test('平民英雄、团队精神、少而精、战利品墙按说明加攻击',
   const ratio = (list) => list.map((v, i) => v / base[i]);
   const same = (list, want, note) => list.forEach((v, i) => near(v, want[i], note));
   same(ratio(atk(['plain'])), [1.35, 1.35, 1], '平民英雄');
-  same(ratio(atk(['space'])), [1.27, 1.27, 1.27], '少而精，空 9 个石台');
+  same(ratio(atk(['space'])), [1.24, 1.24, 1.24], '少而精，空 16 个石台');
   same(ratio(atk(['team'])), [1, 1, 1], '没有羁绊时不加');
   same(ratio(atk(['trophy'], (g) => { g.state.kills = 119; })), [1.06, 1.06, 1.06], '战利品墙，119 个');
   const g = take(createGame(1), 'team');
@@ -359,7 +374,7 @@ function volley(count, relics = []) {
   const known = new Set();
   let most = 0;
   run(g, 20, () => {
-    if (tower.s) most = Math.max(most, g.state.enemies.filter((e) => !e.dead && Math.hypot(e.x - PADS[5][0], e.z - PADS[5][1]) <= tower.s.range).length);
+    if (tower.s) most = Math.max(most, g.state.enemies.filter((e) => !e.dead && Math.hypot(e.x - pads[5][0], e.z - pads[5][1]) <= tower.s.range).length);
     for (const s of g.state.shots) {
       if (known.has(s.id)) continue;
       known.add(s.id);

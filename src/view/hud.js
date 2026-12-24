@@ -1,11 +1,13 @@
 // 界面：画在几块 2D 画布上，哪块变了只重画哪块。坐标用 720 宽的设计尺寸，高度随屏幕变化。
-// 平时只留宝库生命、金币、波次和塔卡；点了东西，才在塔卡上方出说明，单位头顶出升级和卖出。
-import { ENEMIES, MODES, PADS, RELICS, SPECIALS, TRAITS, nextTitle, relicDesc, titleFor } from '../core/config.js';
+// 花金币的加人口和刷新是塔卡上方的两个大按钮，提示写在地图中间；点了东西，才在塔卡上方出说明，单位头顶出升级、移动和卖出。
+import { ENEMIES, MODES, RELICS, RULES, SPECIALS, TRAITS, lastWaveOf, nextTitle, relicDesc, titleFor } from '../core/config.js';
+import { MAPS, pointAt } from '../core/maps.js';
 import { RANGE_UP, RARITY, SYNERGIES, THRESHOLDS, UNITS, atLimit, countOf, describeSkill, maxLevel, nameAt } from '../core/units.js';
 import { countSynergies } from '../core/game.js';
 import { CHEST } from './scene.js';
 import { unitScale } from './portraits.js';
 import { PITCH, drawRows } from './ranklist.js';
+import { GROUPS, HOW, PAGES, SPECIAL_NOTE, SYNERGY_NOTE, helpLayout, membersOf } from './help.js';
 
 const W = 720;
 const RANKS = ['white', 'blue', 'gold', 'red'];
@@ -14,7 +16,11 @@ const GOLD_EVERY = 7;
 const DAMAGE_EVERY = 30; // 伤害面板隔几帧更新一次
 const DAMAGE = { w: 236, head: 38, row: 27, most: 6 }; // 对局内的伤害面板
 const BUBBLE = { w: 116, h: 82, gap: 8 }; // 单位头顶的一个按钮
+const CALL = 6; // 加人口、刷新该点了的时候，跳几秒
+const TOAST = { w: 680, h: 124 }; // 地图中间的提示
 const GHOST = 150; // 拖卡时跟着手指的头像
+const EVERY = RULES.moveEvery % 60 ? `${RULES.moveEvery}秒` : `${RULES.moveEvery / 60}分钟`; // 多久能移动一次
+const modeTitle = (mode) => `${MODES[mode].name}${MODES[mode].endless ? '模式' : '难度'}`;
 const inside = (r, x, y) => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h;
 
 // 取整后仍然正好加到 100：先都舍去小数，差的几个点补给小数最大的
@@ -46,6 +52,8 @@ export function damageRows({ damage, towers }, most) {
   return list;
 }
 
+const damageHeight = (rows) => DAMAGE.head + rows * DAMAGE.row + 6;
+
 export function createHud(platform, scene) {
   let g = null; // 正在画的那一层的画笔
   let layers = {}; // 名字 → { rect, g, key, view }，后面的盖住前面的
@@ -53,27 +61,31 @@ export function createHud(platform, scene) {
   let dots = 2; // 设计尺寸 → 真像素
   let H = 1560;
   let layout = null;
+  let limits = {}; // 每张地图上伤害面板最多列几行，屏幕大小变了重新算
   let goldAt = 0; // 金币多久没重画了
   let chips = []; // 羁绊栏里每个标签的位置
-  let bubble = null; // 单位头顶的两个按钮：{ up, sell }
+  let bubble = null; // 单位头顶的按钮：{ up, move, sell }
+  let lit = {}; // 加人口、刷新各从什么时候开始亮的
   let damage = { of: null, at: 0, rows: [], tap: null }; // 伤害面板：哪一局的、多久没更新、内容、点哪里收起
 
   function resize(size) {
+    limits = {};
     k = size.w / W;
     H = size.h / k;
     const safe = platform.safeArea();
     const top = safe.top / k + 8;
     const right = safe.topRight / k;
     const cardsY = H - safe.bottom / k - 12 - 170;
-    const buttonsY = cardsY - 10 - 66;
-    const infoY = buttonsY - 10 - 114;
+    const toolH = H > 1400 ? 96 : 82; // 矮屏幕上按钮矮一点，地图不用缩太多
+    const toolsY = cardsY - 16 - toolH;
+    const infoY = toolsY - 12 - 114;
     const cardW = (W - 20 - 5 * 7) / 6;
     const unit = (right - 14 - 2 * 8 - 12) / 100;
     const slim = unit < 5; // 微信右上角有胶囊按钮，顶栏窄：生命少占点，留给波次和倒计时
     const [a, b] = slim ? [20, 33] : [23, 34];
     const rowY = top + 62;
     const mid = H * 0.5;
-    const row = (i) => ({ x: 150, y: mid - 130 + i * 104, w: 420, h: 84 });
+    const row = (i) => ({ x: 150, y: mid - 180 + i * 104, w: 420, h: 84 });
     const sound = platform.muteButton;
     layout = {
       slim,
@@ -84,13 +96,15 @@ export function createHud(platform, scene) {
       pause: { x: W - 62, y: rowY, w: 48, h: 44 },
       speed: { x: W - 62 - 8 - 58, y: rowY, w: 58, h: 44 },
       info: { x: 10, y: infoY, w: W - 20, h: 114 },
-      pop: { x: 10, y: buttonsY, w: 346, h: 66 },
-      refresh: { x: 364, y: buttonsY, w: 346, h: 66 },
+      pop: { x: 10, y: toolsY, w: 342, h: toolH },
+      refresh: { x: 368, y: toolsY, w: 342, h: toolH },
       cards: Array.from({ length: 6 }, (_, i) => ({ x: 10 + i * (cardW + 7), y: cardsY, w: cardW, h: 170 })),
       // 暂停画面
-      resume: row(0), sound: sound ? row(1) : null, music: sound ? row(2) : null, quit: row(sound ? 3 : 1),
+      resume: row(0), help: row(1), sound: sound ? row(2) : null, music: sound ? row(3) : null, quit: row(sound ? 4 : 2),
       // 选难度画面
       modes: Object.keys(MODES).map((mode, i) => ({ mode, x: 20 + i * 231, y: H - safe.bottom / k - 24 - 330, w: 218, h: 330 })),
+      helpAtMenu: { x: W - 20 - 206 - 12 - 214, y: H - safe.bottom / k - 24 - 330 - 16 - 66, w: 214, h: 66 },
+      place: { x: 150, y: H - safe.bottom / k - 24 - 330 - 16 - 66 - 20 - 96, w: W - 300, h: 96 },
       rankAtMenu: { x: W - 20 - 206, y: H - safe.bottom / k - 24 - 330 - 16 - 66, w: 206, h: 66 },
       // 排行榜画面
       tabs: ['friends', 'mine'].map((tab, i) => ({ tab, x: 40 + i * 325, y: top + 158, w: 315, h: 72 })),
@@ -99,19 +113,22 @@ export function createHud(platform, scene) {
       back: { x: 210, y: H - safe.bottom / k - 24 - 88, w: 300, h: 88 },
       titleY: Math.max(top + 150, H * 0.13),
     };
+    layout.guide = helpLayout(layout.list);
     const res = Math.min(size.dpr, 2);
     dots = size.w * res / W;
     for (const l of Object.values(layers)) l.view.dispose();
     layers = {};
     addLayer('top', { x: 0, y: top - 6, w: W, h: 62 + 44 + 14 });
-    addLayer('bottom', { x: 0, y: buttonsY - 4, w: W, h: H - buttonsY + 4 });
+    for (const name of ['pop', 'refresh']) { const r = layout[name]; addLayer(name, { x: r.x - 8, y: r.y - 8, w: r.w + 16, h: r.h + 18 }); }
+    addLayer('bottom', { x: 0, y: cardsY - 20, w: W, h: H - cardsY + 20 });
     addLayer('info', { x: 0, y: infoY - 4, w: W, h: 122 });
-    addLayer('damage', { x: W - 10 - DAMAGE.w, y: rowY + 54, w: DAMAGE.w, h: DAMAGE.head + DAMAGE.row * DAMAGE.most + 6 });
+    addLayer('damage', { x: W - 10 - DAMAGE.w, y: rowY + 54, w: DAMAGE.w, h: damageHeight(DAMAGE.most) });
     addLayer('banner', { x: 0, y: rowY + 70, w: W, h: 160 });
-    addLayer('bubble', { x: 0, y: 0, w: BUBBLE.w * 2 + BUBBLE.gap + 24, h: BUBBLE.h + 36 });
+    addLayer('bubble', { x: 0, y: 0, w: BUBBLE.w * 3 + BUBBLE.gap * 2 + 24, h: BUBBLE.h + 36 });
     addLayer('ghost', { x: 0, y: 0, w: GHOST, h: GHOST });
+    addLayer('toast', { x: (W - TOAST.w) / 2, y: 0, ...TOAST });
     addLayer('stage', { x: 0, y: 0, w: W, h: H });
-    return { left: 2, right: size.w - 2, top: (rowY + 46) * k, bottom: (buttonsY - 12) * k, chests: [0, 1, 2].map((i) => relicX(i) * k) };
+    return { left: 2, right: size.w - 2, top: (rowY + 46) * k, bottom: (toolsY - 12) * k, chests: [0, 1, 2].map((i) => relicX(i) * k) };
   }
 
   // 边缘对齐到真像素，字才不会糊
@@ -189,8 +206,10 @@ export function createHud(platform, scene) {
     g.font = `bold ${size}px sans-serif`;
     const lines = [''];
     for (const ch of str) {
-      if (g.measureText(lines[lines.length - 1] + ch).width > width) lines.push('');
-      lines[lines.length - 1] += ch;
+      const last = lines.at(-1);
+      if (g.measureText(last + ch).width <= width) lines[lines.length - 1] += ch;
+      else if ('，。、；：'.includes(ch) && last) lines.splice(-1, 1, last.slice(0, -1), last.at(-1) + ch); // 标点不放在行首，带上前一个字
+      else lines.push(ch);
     }
     return lines;
   }
@@ -212,6 +231,18 @@ export function createHud(platform, scene) {
     if (edge) { g.lineWidth = edge; g.lineJoin = 'round'; g.strokeStyle = 'rgba(20,12,24,0.9)'; g.stroke(); }
     g.fillStyle = color; g.fill();
   }
+  function swirl(x, y, r, color) { // 两个首尾相接的箭头
+    g.strokeStyle = g.fillStyle = color;
+    g.lineWidth = r * 0.3;
+    g.lineCap = 'butt';
+    for (const a of [0, Math.PI]) {
+      const end = a + 2.3;
+      g.beginPath(); g.arc(x, y, r, a, end); g.stroke();
+      const [ex, ey, q] = [x + Math.cos(end) * r, y + Math.sin(end) * r, r / 15];
+      const [dx, dy] = [-Math.sin(end) * q, Math.cos(end) * q]; // 箭头朝着转的方向
+      g.beginPath(); g.moveTo(ex + dx * 11, ey + dy * 11); g.lineTo(ex - dy * 9, ey + dx * 9); g.lineTo(ex + dy * 9, ey - dx * 9); g.closePath(); g.fill();
+    }
+  }
   function price(cost, x, y, size, can, align = 'center') { // 金币图标 + 数字
     g.font = `bold ${size}px sans-serif`;
     const w = g.measureText(String(cost)).width;
@@ -222,13 +253,14 @@ export function createHud(platform, scene) {
 
   // ---- 顶部 ----
   const bossLife = (s) => { const b = s.enemies.find((e) => e.type === 'boss' && !e.small); return b ? Math.ceil(b.hp / b.maxHp * 100) : null; };
-  function drawTop(s) {
+  function drawTop(s, poor) {
     plate(layout.lives);
     text(`♥ ${s.lives}`, ...middle(layout.lives), layout.slim ? 26 : 30, s.lives <= 3 ? '#ff7a66' : '#ffd9d0');
     plate(layout.gold);
-    price(s.gold, ...middle(layout.gold), 31, true);
+    if (poor) { plate(layout.gold, 'rgba(120,20,24,0.9)'); outline(layout.gold, 14); g.lineWidth = 4; g.strokeStyle = '#ff7a66'; g.stroke(); } // 金币不够：这块变红
+    price(s.gold < 1e6 ? s.gold : short(s.gold), ...middle(layout.gold), 31, true);
     plate(layout.wave);
-    const total = s.plan.length;
+    const total = lastWaveOf(s.mode);
     const hp = bossLife(s);
     if (hp !== null) { // 怪兽大王的血条直接画在波次牌里，场景里的会被挡住
       const r = { x: layout.wave.x + 5, y: layout.wave.y + 5, w: layout.wave.w - 10, h: layout.wave.h - 10 };
@@ -237,7 +269,7 @@ export function createHud(platform, scene) {
       return;
     }
     const [x, y] = middle(layout.wave);
-    const wave = `${s.wave}/${total} 波`;
+    const wave = total === Infinity ? `第 ${s.wave} 波` : `${s.wave}/${total} 波`;
     if (s.wave >= total) { text('最终决战', x, y, 27, '#ff9a86'); return; }
     const wait = `${Math.ceil(s.waveTimer)}秒`;
     const { slim } = layout;
@@ -291,7 +323,7 @@ export function createHud(platform, scene) {
     const w = g.measureText(str).width;
     text(str, x, y, w > width ? Math.floor(size * width / w) : size, color, 'left');
   }
-  // 正在打的特殊关，或者下一个特殊关。地狱难度每波都有特性，all 表示这一波的怪全都带着
+  // 正在打的特殊关，或者下一个特殊关。无尽模式每波都有特性，all 表示这一波的怪全都带着
   function nextSpecial(s) {
     const at = (i, now) => {
       const { special, trait } = s.plan[i];
@@ -345,27 +377,29 @@ export function createHud(platform, scene) {
     return list;
   }
 
-  // 点中的单位：头顶弹出升级和卖出。grow 从 0 到 1，弹出来的过程
+  // 点中的单位：头顶弹出升级、移动和卖出。grow 从 0 到 1，弹出来的过程
   function placeBubble(game, focus) {
     const t = game.state.towers[focus.pad];
-    const [px, pz] = PADS[focus.pad];
+    const [px, pz] = MAPS[game.state.map].pads[focus.pad];
     const head = spot(px, 1.5 * unitScale(t.type, t.level), pz);
     const { w, h, gap } = BUBBLE;
-    const cx = Math.max(14 + w + gap / 2, Math.min(W - 14 - w - gap / 2, head.x));
+    const wide = w * 3 + gap * 2;
+    const left = Math.max(14, Math.min(W - 14 - wide, head.x - wide / 2));
     const top = Math.max(layout.rowY + 52, head.y - h - 20);
-    bubble = { up: { x: cx - gap / 2 - w, y: top, w, h }, sell: { x: cx + gap / 2, y: top, w, h }, x: head.x, y: top + h };
+    const [up, move, sell] = [0, 1, 2].map((i) => ({ x: left + i * (w + gap), y: top, w, h }));
+    bubble = { up, move, sell, x: head.x, y: top + h };
   }
   function drawBubble(game, focus) {
     const s = game.state;
-    const { w, h, gap } = BUBBLE;
-    const cx = bubble.sell.x - gap / 2;
+    const { w, h } = BUBBLE;
     const top = bubble.up.y;
     const cost = game.upgradePrice(focus.pad);
     const can = cost !== null && s.gold >= cost;
-    const tail = Math.max(cx - w, Math.min(cx + w, bubble.x));
+    const wait = game.moveWait(focus.pad);
+    const tail = Math.max(bubble.up.x + 26, Math.min(bubble.sell.x + w - 26, bubble.x));
     g.beginPath(); g.moveTo(tail - 15, top + h - 6); g.lineTo(tail + 15, top + h - 6); g.lineTo(tail, top + h + 15); g.closePath();
     g.fillStyle = '#fff6dc'; g.fill();
-    for (const [r, colors, on] of [[bubble.up, ['#6cc944', '#35852a'], can], [bubble.sell, ['#e07a4e', '#9a3a2a'], true]]) {
+    for (const [r, colors, on] of [[bubble.up, ['#6cc944', '#35852a'], can], [bubble.move, ['#4f9fe8', '#2560ac'], !wait], [bubble.sell, ['#e07a4e', '#9a3a2a'], true]]) {
       plate({ x: r.x, y: r.y + 4, w: r.w, h: r.h }, 'rgba(10,6,16,0.45)', 18);
       panel(r, on ? colors : ['#6c6478', '#484252'], '#fff6dc', 18, 4);
     }
@@ -375,29 +409,35 @@ export function createHud(platform, scene) {
       text('升级', u.x + w / 2 + 14, u.y + 28, 27, can ? '#ffffff' : '#cfc8d8');
       price(cost, u.x + w / 2, u.y + 58, 25, can);
     }
+    const m = bubble.move;
+    text('移动', m.x + w / 2, m.y + 28, 27, wait ? '#cfc8d8' : '#ffffff');
+    text(wait ? `还要${wait}秒` : `${EVERY}1次`, m.x + w / 2, m.y + 58, 21, wait ? '#ffc0b0' : '#dcefff');
     const q = bubble.sell;
     text('卖出', q.x + w / 2, q.y + 28, 27, '#ffffff');
     price(game.sellPrice(focus.pad), q.x + w / 2, q.y + 58, 25, true);
   }
 
   // ---- 说明板 ----
-  function tagLabel(tag, x, y) {
+  function tagLabel(tag, x, y, count) { // count：场上已经有几种，写成“王国 1/2”
     const def = SYNERGIES[tag];
+    const goal = THRESHOLDS.find((n) => n > count) ?? THRESHOLDS.at(-1);
+    const label = count === undefined ? def.name : `${def.name} ${count}/${goal}`;
     g.font = 'bold 22px sans-serif';
-    const w = g.measureText(def.name).width + 20;
+    const w = g.measureText(label).width + 20;
     panel({ x, y: y - 16, w, h: 32 }, [def.color, def.color], null, 8, 1);
-    text(def.name, x + w / 2, y + 1, 22, '#ffffff');
+    text(label, x + w / 2, y + 1, 22, '#ffffff');
     return x + w + 8;
   }
-  function drawUnitInfo(id, level, note, stats, more) {
+  function drawUnitInfo(s, id, level, note, stats, more) {
     const r = layout.info;
     const def = UNITS[id];
     const name = nameAt(id, level);
     text(name, r.x + 18, r.y + 28, 33, RARITY[def.rarity].color, 'left', 5);
     g.font = 'bold 33px sans-serif';
     let x = r.x + 18 + g.measureText(name).width + 14;
-    x = tagLabel(def.faction, x, r.y + 28);
-    tagLabel(def.role, x, r.y + 28);
+    const count = (tag) => s.synergies.find((o) => o.tag === tag)?.count || 0;
+    x = tagLabel(def.faction, x, r.y + 28, count(def.faction));
+    tagLabel(def.role, x, r.y + 28, count(def.role));
     text(note, r.x + r.w - 16, r.y + 29, 24, '#cfc6de', 'right');
     const head = def.skill.active ? '主动' : '被动';
     panel({ x: r.x + 16, y: r.y + 51, w: 58, h: 30 }, def.skill.active ? ['#3a7ae0', '#2450a8'] : ['#6a5f80', '#4a4160'], null, 7, 1);
@@ -409,24 +449,13 @@ export function createHud(platform, scene) {
     if (more) { g.font = 'bold 24px sans-serif'; text(more, r.x + 16 + g.measureText(stats).width + 16, r.y + 99, 24, '#9dff8a', 'left'); }
   }
   const statLine = (dmg, rate, range, short) => (!dmg ? '不攻击，只辅助' : short ? `伤害 ${Math.round(dmg)}　每秒 ${rate.toFixed(1)} 次` : `伤害 ${Math.round(dmg)}　每秒 ${rate.toFixed(1)} 次　射程 ${range.toFixed(1)}`);
-  function drawInfo(game, focus, hint) {
+  function drawInfo(game, focus) {
     const s = game.state;
     const r = layout.info;
-    const any = focus.card || focus.pad !== null || focus.tag || focus.special || focus.odds;
-    if (!hint.text && !any) return; // 没点东西就不出说明板
-    if (hint.warn || (hint.text && !any)) { // 新手提示和“金币不够”这类警告：一条细的，不挡地图
-      g.font = 'bold 28px sans-serif';
-      const w = Math.min(W - 30, g.measureText(hint.text).width + 56);
-      const p = { x: (W - w) / 2, y: r.y + r.h - 54, w, h: 54 };
-      plate(p, hint.warn ? 'rgba(58,20,26,0.94)' : SHADE, 27);
-      if (hint.warn) { outline(p, 27); g.lineWidth = 3; g.strokeStyle = '#e0705a'; g.stroke(); }
-      text(hint.text, ...middle(p), 28, hint.warn ? '#ffb8a4' : '#fff3dc');
-      return;
-    }
     plate(r, 'rgba(32,24,44,0.94)', 18);
     if (focus.card) {
       const u = UNITS[focus.card];
-      drawUnitInfo(focus.card, 0, `${u.limit ? `场上 ${countOf(s.towers, focus.card)}/${u.limit} · ` : ''}占 ${u.pop} 人口`, statLine(u.dmg, u.rate, u.range));
+      drawUnitInfo(s, focus.card, 0, `${u.limit ? `场上 ${countOf(s.towers, focus.card)}/${u.limit} · ` : ''}占 ${u.pop} 人口`, statLine(u.dmg, u.rate, u.range));
       return;
     }
     if (focus.pad !== null) {
@@ -434,7 +463,7 @@ export function createHud(platform, scene) {
       const u = UNITS[t.type];
       const { v, id } = u.skill;
       const next = t.level >= maxLevel(t.type) ? '' : id === 'steal' ? `升级后偷 ${v[t.level + 1]} 金币${t.level + 1 === maxLevel(t.type) ? ' ×3' : ''}　射程 +${RANGE_UP}%` : u.dmg ? `升级后伤害 ${Math.round(t.s.atk * u.power[t.level + 1] / u.power[t.level])}　射程 +${RANGE_UP}%` : `升级后 ${v[t.level + 1]}%`;
-      drawUnitInfo(t.type, t.level, t.level > maxLevel(t.type) ? '终极形态' : `${t.level + 1} 级`, t.s && statLine(t.s.atk, u.rate * t.s.haste, t.s.range, !!next), next);
+      drawUnitInfo(s, t.type, t.level, t.level > maxLevel(t.type) ? '终极形态' : `${t.level + 1} 级`, t.s && statLine(t.s.atk, u.rate * t.s.haste, t.s.range, !!next), next);
       return;
     }
     if (focus.special) {
@@ -462,25 +491,111 @@ export function createHud(platform, scene) {
     text(`分别需要 ${THRESHOLDS.join(' / ')} 种`, r.x + 18, r.y + 95, 24, '#cfc6de', 'left');
   }
 
-  function button(r, colors, can) { panel(r, can ? colors : ['rgba(66,60,76,0.95)', 'rgba(44,40,54,0.95)'], null, 16, 2); }
-  function drawButtons(game) {
+  // ---- 加人口、刷新 ----
+  // 现在该点哪个：手里的卡全放不下而且买得起人口；刷新是免费的
+  function calls(game) {
     const s = game.state;
     const cost = game.popPrice();
-    const pop = layout.pop;
-    const rich = cost !== null && s.gold >= cost;
-    button(pop, ['#c98a34', '#8a5218'], rich);
-    person(pop.x + 32, pop.y + 34, 22, '#ffffff');
-    text(`${game.popUsed()}/${s.popCap}`, pop.x + 56, pop.y + 35, 31, game.popUsed() >= s.popCap ? '#ffd2b0' : '#ffffff', 'left');
-    if (cost === null) text('已满', pop.x + pop.w - 18, pop.y + 35, 27, '#cfc8d8', 'right');
-    else { const wide = cost >= 1000; text('加人口', pop.x + pop.w - (wide ? 120 : 112), pop.y + 35, wide ? 23 : 25, rich ? '#fff0c8' : '#bdb5c8', 'right'); price(cost, pop.x + pop.w - 18, pop.y + 35, 28, rich, 'right'); }
-    const ref = layout.refresh;
-    const again = game.refreshPrice();
-    button(ref, ['#3f86bd', '#24527f'], s.gold >= again);
-    text('刷新塔卡', ref.x + 20, ref.y + 31, 28, '#ffffff', 'left');
-    if (again) price(again, ref.x + ref.w - 18, ref.y + 31, 28, s.gold >= again, 'right');
-    else text(s.freeRefreshes && s.refreshes ? `免费 ${s.freeRefreshes} 次` : '首次免费', ref.x + ref.w - 18, ref.y + 31, 27, '#d8ffb8', 'right');
-    let x = ref.x + 20; // 底边的细条：白、蓝、金、红各占多少
-    game.odds().forEach((v, i) => { const w = (ref.w - 40) * v / 100; g.fillStyle = RARITY[RANKS[i]].color; g.fillRect(x, ref.y + 54, w, 5); x += w; });
+    const left = s.popCap - game.popUsed();
+    return { pop: cost !== null && s.gold >= cost && s.hand.every((id) => UNITS[id].pop > left || atLimit(s.towers, id)), refresh: game.refreshPrice() === 0 };
+  }
+  // 左边图标，中间两行字，右边价签。买不起时只变暗，颜色还在，一眼能看出是按钮
+  function tool(r, [bright, dark], can, on, tag) {
+    plate({ ...r, y: r.y + 6 }, 'rgba(10,6,16,0.5)', 22);
+    panel(r, can ? bright : dark, on ? '#fff04a' : can ? '#fff6dc' : 'rgba(255,246,220,0.45)', 22, on ? 7 : 4);
+    plate({ x: r.x + 10, y: r.y + r.h / 2 - 26, w: 52, h: 52 }, can ? 'rgba(255,255,255,0.24)' : 'rgba(255,255,255,0.1)', 26);
+    const free = typeof tag !== 'number';
+    const size = free ? 26 : tag >= 1000 ? 29 : 33;
+    g.font = `bold ${size}px sans-serif`;
+    const w = g.measureText(String(tag)).width + (free ? 20 : size + 24);
+    const t = { x: r.x + r.w - 12 - w, y: r.y + r.h / 2 - 25, w, h: 50 };
+    plate(t, free && can ? '#2f8a2c' : 'rgba(22,12,10,0.62)', 14);
+    if (free) text(tag, ...middle(t), 26, can ? '#f0ffd8' : '#e8dfd2'); else price(tag, ...middle(t), size, can);
+    return { x: r.x + 72, up: r.y + r.h * 0.33, down: r.y + r.h * 0.71 };
+  }
+  function drawPop(game, on) {
+    const s = game.state;
+    const r = layout.pop;
+    const cost = game.popPrice();
+    const can = cost !== null && s.gold >= cost;
+    const at = tool(r, [['#ffb43c', '#c46a14'], ['#8a6538', '#573a20']], can, on, cost ?? '已满');
+    person(r.x + 36, r.y + r.h / 2 - 1, 30, can ? '#ffffff' : '#e6dccc');
+    text('加人口', at.x, at.up, 36, can ? '#ffffff' : '#efe6d8', 'left', 6);
+    const full = game.popUsed() >= s.popCap;
+    text(`已用 ${game.popUsed()}/${s.popCap}`, at.x, at.down, 25, full ? '#ffd0c0' : '#fff3dc', 'left', 5);
+  }
+  function drawRefresh(game, on) {
+    const s = game.state;
+    const r = layout.refresh;
+    const cost = game.refreshPrice();
+    const can = s.gold >= cost;
+    const at = tool(r, [['#58b6ff', '#2262b4'], ['#48698a', '#2a4260']], can, on, cost || (s.freeRefreshes && s.refreshes ? `免费${s.freeRefreshes}次` : '首次免费'));
+    swirl(r.x + 36, r.y + r.h / 2, 17, can ? '#ffffff' : '#d2dce6');
+    text('刷新塔卡', at.x, at.up, 32, can ? '#ffffff' : '#dfe7ee', 'left', 6);
+    const bar = { x: at.x, y: at.down - 6, w: 126, h: 12 }; // 细条：白、蓝、金、红各占多少
+    plate({ x: bar.x - 2, y: bar.y - 2, w: bar.w + 4, h: bar.h + 4 }, 'rgba(14,20,34,0.6)', 7);
+    let { x } = bar;
+    game.odds().forEach((v, i) => { const w = bar.w * v / 100; g.fillStyle = RARITY[RANKS[i]].color; g.fillRect(x, bar.y, w, bar.h); x += w; });
+  }
+  // 刚亮起来的几秒一跳一跳，之后只留亮边；hurry：玩家正缺它，一直跳
+  function beat(name, on, hurry, clock) {
+    lit[name] = on ? lit[name] ?? clock : null;
+    const r = layout[name];
+    const jump = hurry || (on && clock - lit[name] < CALL) ? Math.abs(Math.sin(clock * 5)) : 0;
+    put(layers[name], 1 + jump * 0.12, (r.x + r.w / 2) / W, (r.y + r.h / 2) / H);
+  }
+
+  // ---- 地图中间的提示 ----
+  // 一个羁绊都没有时，手里哪张卡现在放下去就能激活一个
+  function almost(game) {
+    const s = game.state;
+    if (s.synergies.some((o) => o.tier)) return null;
+    const field = s.towers.filter(Boolean).map((t) => t.type);
+    for (const id of s.hand) {
+      const u = UNITS[id];
+      if (field.includes(id) || atLimit(s.towers, id) || s.gold < u.cost || game.popUsed() + u.pop > s.popCap) continue;
+      const hit = countSynergies([...field, id]).find((o) => o.tier);
+      if (hit) return { id, tag: hit.tag };
+    }
+    return null;
+  }
+  // 新手提示，按先后排好；每条什么时候出、出多久由 app.js 管。stay：一直留着，直到照做
+  // rookie：还没玩熟的人，多讲几条；其他人只提最要紧的
+  function tips(game, rookie = true) {
+    const s = game.state;
+    if (s.phase !== 'play') return [];
+    const field = s.towers.filter(Boolean);
+    if (!field.length) return [{ id: 'drag', text: '把塔卡拖到石台上', sub: '或者点一下卡，再点石台', stay: true }];
+    const list = [];
+    if (calls(game).pop) list.push({ id: 'pop', text: '人口满了', sub: '点下面的「加人口」，能放更多单位' });
+    if (!rookie) return list;
+    const near = almost(game);
+    if (near) list.push({ id: 'synergy', text: `再放「${UNITS[near.id].name}」激活羁绊`, sub: `${SYNERGIES[near.tag].name}：${SYNERGIES[near.tag].desc.replace('{v}', SYNERGIES[near.tag].v[0])}` });
+    if (s.synergies.some((o) => o.tier)) list.push({ id: 'chips', text: '羁绊生效了', sub: '点左上角的图标，看它的效果' });
+    if (s.wave <= 3 && !s.refreshes) list.push({ id: 'refresh', text: '卡牌不合适？', sub: '点下面的「刷新塔卡」，首次免费' });
+    if (s.wave <= 3 && field.every((t) => t.level === 0) && s.towers.some((t, i) => t && s.gold >= game.upgradePrice(i))) list.push({ id: 'upgrade', text: '点场上的单位', sub: '可以升级、移动或卖出' });
+    if (s.wave >= 4 && s.wave <= 9 && !s.moves && !s.towers.every(Boolean)) list.push({ id: 'move', text: '单位可以换位置', sub: `按住拖到空石台，每个 ${EVERY}一次` });
+    const next = nextSpecial(s);
+    if (next && !next.now && next.wave === s.wave + 1) list.push({ id: 'special', text: `下一波：${SPECIALS[next.types[0]].trait}`, sub: SPECIALS[next.types[0]].tip });
+    return list;
+  }
+  // 缺金币、缺人口时，下面一行告诉玩家怎么办
+  function wayOut(game, { need, lack }) {
+    if (need === 'gold') return `还差 ${lack} 金币`;
+    if (need !== 'pop') return '';
+    const cost = game.popPrice();
+    return cost === null ? '卖掉场上的单位能腾出人口' : game.state.gold >= cost ? '点下面的「加人口」' : `再攒 ${Math.ceil(cost - game.state.gold)} 金币就能加人口`;
+  }
+  function drawToast(str, sub, warn, y) {
+    const f = g.createLinearGradient((W - TOAST.w) / 2, 0, (W + TOAST.w) / 2, 0);
+    for (const [q, a] of [[0, 0], [0.16, 0.88], [0.84, 0.88], [1, 0]]) f.addColorStop(q, warn ? `rgba(92,14,22,${a})` : `rgba(20,12,30,${a})`);
+    g.fillStyle = f;
+    const h = sub ? 112 : 76;
+    g.fillRect((W - TOAST.w) / 2, y - h / 2, TOAST.w, h);
+    g.font = 'bold 46px sans-serif';
+    const size = Math.floor(Math.min(46, 46 * (TOAST.w - 90) / g.measureText(str).width));
+    text(str, W / 2, sub ? y - 20 : y + 2, size, warn ? '#ffd0c0' : '#ffe9a0', 'center', 9);
+    if (sub) text(sub, W / 2, y + 29, 30, '#ffffff', 'center', 6);
   }
 
   // ---- 塔卡 ----
@@ -548,17 +663,8 @@ export function createHud(platform, scene) {
     const again = rerollBox();
     if (!s.relicRerolls) { plate(again, 'rgba(22,16,32,0.6)', 20); text('已经换过了', ...middle(again), 28, '#b9aecb'); return; }
     panel(again, ['#8a63d8', '#4f3498'], '#e2d2ff', 20, 3);
-    const [x, y] = [again.x + 50, again.y + again.h / 2]; // 两个首尾相接的箭头
-    g.strokeStyle = g.fillStyle = '#ffffff';
-    g.lineWidth = 4.5;
-    g.lineCap = 'butt';
-    for (const a of [0, Math.PI]) {
-      const end = a + 2.3;
-      g.beginPath(); g.arc(x, y, 15, a, end); g.stroke();
-      const [ex, ey] = [x + Math.cos(end) * 15, y + Math.sin(end) * 15];
-      const [dx, dy] = [-Math.sin(end), Math.cos(end)]; // 箭头朝着转的方向
-      g.beginPath(); g.moveTo(ex + dx * 11, ey + dy * 11); g.lineTo(ex - dy * 9, ey + dx * 9); g.lineTo(ex + dy * 9, ey - dx * 9); g.closePath(); g.fill();
-    }
+    const y = again.y + again.h / 2;
+    swirl(again.x + 50, y, 15, '#ffffff');
     text('换一批', again.x + 80, y + 2, 34, '#ffffff', 'left');
     text('免费', again.x + again.w - 26, y + 2, 27, '#d8ffb8', 'right');
   }
@@ -568,20 +674,34 @@ export function createHud(platform, scene) {
     for (const [q, a] of [[0, 0], [0.2, 0.82], [0.8, 0.82], [1, 0]]) f.addColorStop(q, `rgba(20,12,30,${a})`);
     g.fillStyle = f;
     g.fillRect(0, y - 46, W, sub ? 122 : 92);
+    const wide = (s, size) => { g.font = `bold ${size}px sans-serif`; return g.measureText(s).width; };
+    const half = Math.max(wide(str, 50), sub ? wide(sub, 28) : 0) / 2;
     const x = face ? W / 2 + 62 : W / 2;
-    if (face) g.drawImage(scene.mugshot(face), x - 262, y - 62, 144, 144); // 特殊关：带上怪的头像
+    if (face) g.drawImage(scene.mugshot(face), x - half - 138, y - 62, 144, 144); // 特殊关：字的左边带上怪的头像
     text(str, x, y, 50, color || '#ffe9a0', 'center', 9);
     if (sub) text(sub, x, y + 48, 28, '#fff3dc', 'center', 6);
   }
 
   // ---- 伤害 ----
-  const damageBox = () => layers.damage.rect;
-  // 矮屏幕上少列几行，不挡住右上角的石台
-  const damageLimit = () => Math.max(3, Math.min(DAMAGE.most, Math.floor((spot(PADS[3][0], 0.9, PADS[3][1]).y - damageBox().y - DAMAGE.head) / DAMAGE.row)));
+  // 右上角，往下长，收起后只剩标题
+  const damageBox = (rows, open) => {
+    const { x, y, w } = layers.damage.rect;
+    return { x: open ? x : x + w - 112, y, w: open ? w : 112, h: open ? damageHeight(rows.length) : DAMAGE.head };
+  };
+  // 面板最多列几行：不挡住它下面的石台、路上的怪和传送门。每张地图算一次
+  function damageLimit(id) {
+    if (limits[id]) return limits[id];
+    const map = MAPS[id];
+    const { x, y } = layers.damage.rect;
+    const things = map.pads.map(([px, pz]) => spot(px, 0.9, pz));
+    map.tracks.forEach((track, i) => { for (let d = 1; d < track.length; d += 0.5) { const p = pointAt(map, i, d); things.push(spot(p.x, d < 2 ? 1.3 : 0.8, p.z)); } });
+    const top = Math.min(...things.filter((p) => p.x > x - 40 && p.x < W && p.y > y + DAMAGE.head).map((p) => p.y));
+    return limits[id] = Math.max(3, Math.min(DAMAGE.most, Math.floor((top - y - DAMAGE.head) / DAMAGE.row)));
+  }
   function drawDamage(rows, open) {
-    const box = damageBox();
-    const head = { x: open ? box.x : box.x + box.w - 112, y: box.y, w: open ? box.w : 112, h: DAMAGE.head };
-    plate({ ...head, h: open ? DAMAGE.head + rows.length * DAMAGE.row + 6 : DAMAGE.head }, 'rgba(22,16,32,0.62)', 12);
+    const box = damageBox(rows, open);
+    const head = { ...box, h: DAMAGE.head };
+    plate(box, 'rgba(22,16,32,0.62)', 12);
     text('伤害', head.x + 14, head.y + 20, 24, '#ffe9a0', 'left');
     if (open) text('收起', head.x + head.w - 36, head.y + 20, 21, '#cfc4e6', 'right');
     const [x, y, d] = [head.x + head.w - 21, head.y + 19, open ? -1 : 1];
@@ -692,9 +812,11 @@ export function createHud(platform, scene) {
   }
 
   // reveal 从 0 到 1：横幅弹出、金币往上数、条子长出来
-  function drawEnd(game, best, reveal, record) {
+  // 无尽模式总会守不住，所以不说输赢，只说守到第几波；far：比以前都远，按赢了的样子画
+  function drawEnd(game, best, reveal, record, far) {
     const s = game.state;
-    const won = s.phase === 'won';
+    const { endless } = MODES[s.mode];
+    const won = s.phase === 'won' || far;
     const at = endLayout(s);
     const part = (from, to) => { const q = Math.max(0, Math.min(1, (reveal - from) / (to - from))); return 1 - (1 - q) ** 3; };
     const rows = damageRows(s, 10);
@@ -718,9 +840,10 @@ export function createHud(platform, scene) {
     }
     zoom(cx, at.ribbon.y + at.ribbon.h / 2, pop(part(0.08, 0.36)), () => {
       ribbon(at.ribbon, won ? ['#ffb52e', '#e0701a', '#a8480e'] : ['#8a7cc4', '#544690', '#382c68'], won ? '#fff0b0' : '#d8d0f8');
-      text(won ? '守住了！' : '宝库被搬空了', cx, at.ribbon.y + at.ribbon.h / 2 + 3, won ? 58 : 50, '#ffffff', 'center', 9);
+      text(endless ? `守到第 ${s.wave} 波` : won ? '守住了！' : '宝库被搬空了', cx, at.ribbon.y + at.ribbon.h / 2 + 3, won ? 58 : 50, '#ffffff', 'center', 9);
     });
-    text(won ? `${MODES[s.mode].name}难度 · ${s.plan.length} 波全部守住` : `${MODES[s.mode].name}难度 · 守到第 ${s.wave} 波`, cx, at.sub, 28, '#d9cfee');
+    const line = far ? '刷新最远纪录！' : endless ? `最远第 ${best.wave} 波` : won ? `${s.wave} 波全部守住` : `守到第 ${s.wave} 波`;
+    text(`${modeTitle(s.mode)} · ${line}`, cx, at.sub, 28, far ? '#ffdf6a' : '#d9cfee');
 
     // 金币
     const count = String(Math.round(s.stolen * part(0.2, 0.75)));
@@ -746,7 +869,7 @@ export function createHud(platform, scene) {
     // 数据卡片
     const { card } = at;
     panel(card, ['rgba(92,70,130,0.42)', 'rgba(56,42,86,0.42)'], 'rgba(226,210,255,0.28)', 24, 2);
-    const facts = [['守到波次', `${s.wave}/${s.plan.length}`], ['最终人口', `${game.popUsed()}/${s.popCap}`], ['打倒怪物', String(s.kills)]];
+    const facts = [['守到波次', endless ? String(s.wave) : `${s.wave}/${lastWaveOf(s.mode)}`], ['最终人口', `${game.popUsed()}/${s.popCap}`], ['打倒怪物', String(s.kills)]];
     facts.forEach(([label, value], i) => {
       const x = card.x + card.w * (i + 0.5) / facts.length;
       text(value, x, card.y + 38, 37, '#ffffff');
@@ -783,6 +906,13 @@ export function createHud(platform, scene) {
     g.beginPath(); g.moveTo(x - 10, y - 15); g.lineTo(x + 10, y - 15); g.lineTo(x + 8, y - 1); g.lineTo(x + 2.5, y + 5); g.lineTo(x + 2.5, y + 10); g.lineTo(x + 9, y + 15); g.lineTo(x - 9, y + 15); g.lineTo(x - 2.5, y + 10); g.lineTo(x - 2.5, y + 5); g.lineTo(x - 8, y - 1); g.closePath(); g.fill();
     text('排行榜', x + 28, y + 2, 32, '#fff3dc', 'left');
   }
+  function helpButton(r, fill, left = 36, gap = 28) { // 圆圈里一个问号 + 字
+    plate(r, fill, 22);
+    const [x, y] = [r.x + left, r.y + r.h / 2];
+    g.beginPath(); g.arc(x, y, 17, 0, Math.PI * 2); g.fillStyle = '#6ec6ff'; g.fill();
+    text('?', x, y + 2, 27, '#12304e');
+    text('玩法说明', x + gap, y + 2, 32, '#fff3dc', 'left');
+  }
   const day = (at) => { const d = new Date(at); return `${d.getMonth() + 1}月${d.getDate()}日`; };
   const NOTICE = {
     loading: ['正在读取好友成绩…'],
@@ -807,7 +937,7 @@ export function createHud(platform, scene) {
       if (rank.state === 'denied') { panel(layout.grant, ['#ffc84a', '#e08a1a'], '#fff0b0', 22, 4); text('去允许', ...middle(layout.grant), 36, '#4a2805'); }
     } else if (!runs.length) text('还没有战绩，先去偷一局吧', W / 2, list.y + 90, 32, '#cfc4e6');
     else {
-      const rows = runs.map((o) => ({ score: o.stolen, note: [MODES[o.mode].name, o.won ? '通关' : `第 ${o.wave} 波`, o.at && day(o.at)].filter(Boolean).join(' · ') }));
+      const rows = runs.map((o) => ({ score: o.stolen, note: [MODES[o.mode].name, o.won && !MODES[o.mode].endless ? '通关' : `第 ${o.wave} 波`, o.at && day(o.at)].filter(Boolean).join(' · ') }));
       g.save();
       g.translate(list.x, list.y);
       drawRows(g, rows, { width: list.w, height: list.h, pitch: Math.min(PITCH, (list.h + 10) / 10) });
@@ -817,13 +947,136 @@ export function createHud(platform, scene) {
     text('返回', ...middle(layout.back), 36, '#efe8ff');
   }
 
+  // ---- 玩法说明 ----
+  function chest(x, y, s) {
+    const box = { x: x - 30 * s, y: y - 4 * s, w: 60 * s, h: 30 * s };
+    panel(box, ['#c07a34', '#7a4316'], '#ffcf5a', 6 * s, 3);
+    g.beginPath(); g.moveTo(x - 30 * s, y - 6 * s); g.arc(x, y - 6 * s, 30 * s, Math.PI, 0); g.closePath();
+    g.save(); g.clip(); g.fillStyle = fade({ y: y - 28 * s, h: 24 * s }, '#e0984a', '#9a5a20'); g.fillRect(x - 30 * s, y - 28 * s, 60 * s, 22 * s); g.restore();
+    g.fillStyle = '#ffd24a'; g.fillRect(x - 30 * s, y - 8 * s, 60 * s, 5 * s);
+    plate({ x: x - 7 * s, y: y - 11 * s, w: 14 * s, h: 17 * s }, '#fff0a8', 4 * s);
+  }
+  function helpIcon(icon, x, y, size) {
+    const [kind, id] = icon.split(':');
+    const r = size / 2;
+    plate({ x: x - r, y: y - r, w: size, h: size }, { up: '#3d8a34', pop: '#c46a14', refresh: '#2a6fc0' }[kind] || 'rgba(255,255,255,0.13)', 18);
+    if (kind === 'enemy') g.drawImage(scene.mugshot(id), x - r, y - r, size, size);
+    if (kind === 'unit') g.drawImage(scene.portrait(id), x - r, y - r, size, size);
+    if (kind === 'up') arrow(x, y, r / 17, '#ffffff');
+    if (kind === 'pop') person(x, y, r * 0.8, '#ffffff');
+    if (kind === 'refresh') swirl(x, y, r * 0.46, '#ffffff');
+    if (kind === 'chest') chest(x, y + 2, r / 40);
+  }
+  function drawHow({ how }) {
+    how.forEach((r, i) => {
+      const size = Math.min(92, r.h - 14);
+      const { icon, title, text: words } = HOW[i];
+      plate(r, 'rgba(255,255,255,0.07)', 20);
+      helpIcon(icon, r.x + 14 + size / 2, r.y + r.h / 2, size);
+      const x = r.x + 14 + size + 20;
+      const lines = wrap(words, r.x + r.w - x - 12, 24);
+      const top = r.y + r.h / 2 - (lines.length > 1 ? 34 : 18);
+      text(title, x, top, 30, '#ffe08a', 'left');
+      lines.forEach((line, n) => text(line, x, top + 35 + n * 30, 24, '#f2ecff', 'left'));
+    });
+  }
+  // field：对局里点开时场上有哪些单位，用来标出凑了几种；从选难度进来就没有
+  function drawSynergies({ heads, chips: list, detail }, tag, field) {
+    wrap(SYNERGY_NOTE, layout.list.w, 25).forEach((line, i) => text(line, layout.list.x, layout.list.y + 16 + i * 33, 25, '#f2ecff', 'left'));
+    for (const o of heads) text(o.name, o.x + 4, o.y, 24, '#b9aecb', 'left');
+    const count = (id) => (field ? membersOf(id).filter((m) => field.includes(m)).length : 0);
+    for (const r of list) {
+      const def = SYNERGIES[r.tag];
+      const on = r.tag === tag;
+      plate(r, on ? 'rgba(255,240,190,0.95)' : 'rgba(255,255,255,0.09)', 16);
+      plate({ x: r.x + r.w / 2 - 23, y: r.y + 9, w: 46, h: 46 }, def.color, 12);
+      text(def.mark, r.x + r.w / 2, r.y + 34, 30, '#ffffff');
+      text(def.name, r.x + r.w / 2, r.y + 74, 24, on ? '#3a2408' : '#f2ecff');
+      if (count(r.tag)) { plate({ x: r.x + r.w - 34, y: r.y + 5, w: 29, h: 29 }, '#2f8a2c', 14); text(String(count(r.tag)), r.x + r.w - 19.5, r.y + 21, 21, '#ffffff'); }
+    }
+    const def = SYNERGIES[tag];
+    const have = count(tag);
+    const r = detail;
+    panel(r, ['rgba(62,48,84,0.96)', 'rgba(38,28,54,0.96)'], def.color, 22, 4);
+    text(def.name, r.x + 22, r.y + 32, 34, '#ffe08a', 'left', 5);
+    text(field ? `场上现在有 ${have} 种` : `${GROUPS[0][1].includes(tag) ? '阵营' : '职业'}羁绊`, r.x + r.w - 20, r.y + 33, 24, have >= THRESHOLDS[0] ? '#9dff8a' : '#cfc4e6', 'right');
+    THRESHOLDS.forEach((need, i) => {
+      const line = { x: r.x + 16, y: r.y + 58 + i * 42, w: r.w - 32, h: 37 };
+      const live = have >= need && !(have >= THRESHOLDS[i + 1]);
+      plate(line, live ? 'rgba(86,170,70,0.5)' : 'rgba(255,255,255,0.07)', 10);
+      text(`${need} 种`, line.x + 14, line.y + 20, 25, '#ffe08a', 'left');
+      text(def.desc.replace('{v}', def.v[i]), line.x + 84, line.y + 20, 25, live ? '#ffffff' : '#e6dcf4', 'left');
+    });
+    const units = membersOf(tag);
+    const top = r.y + 58 + 3 * 42 + 6;
+    const size = Math.min(110, r.y + r.h - top - 40);
+    const pitch = Math.min(124, (r.w - 24) / units.length);
+    units.forEach((id, i) => {
+      const x = r.x + r.w / 2 + (i - (units.length - 1) / 2) * pitch;
+      const box = { x: x - size / 2, y: top, w: size, h: size };
+      panel(box, CARD_BG[UNITS[id].rarity], null, 14, 2);
+      g.drawImage(scene.portrait(id), box.x, box.y, size, size);
+      const here = field?.includes(id);
+      if (here) { outline(box, 14); g.lineWidth = 4; g.strokeStyle = '#7dff6a'; g.stroke(); }
+      text(UNITS[id].name, x, top + size + 19, 23, here ? '#9dff8a' : RARITY[UNITS[id].rarity].color);
+    });
+  }
+  function drawMonsters({ monsters }) {
+    text(SPECIAL_NOTE, layout.list.x, layout.list.y + 16, 25, '#f2ecff', 'left');
+    for (const r of monsters) {
+      const def = SPECIALS[r.id];
+      const size = Math.min(92, r.h - 6);
+      plate(r, 'rgba(255,255,255,0.07)', 18);
+      helpIcon(`enemy:${r.id}`, r.x + 10 + size / 2, r.y + r.h / 2, size);
+      const x = r.x + 10 + size + 18;
+      const y = r.y + r.h / 2;
+      text(def.trait, x, y - 29, 28, def.color, 'left');
+      text(ENEMIES[r.id].name, r.x + r.w - 16, y - 29, 23, '#b9aecb', 'right');
+      text(def.desc, x, y + 2, 23, '#f2ecff', 'left');
+      text(`对策：${def.tip}`, x, y + 32, 23, '#9dff8a', 'left');
+    }
+  }
+  // help：{ page, tag: 羁绊页选中的, start: 新手第一次开局，看完就开始 }
+  function drawHelp(help, field) {
+    g.fillStyle = 'rgba(24,15,36,0.97)';
+    g.fillRect(0, 0, W, H);
+    const at = layout.guide;
+    text('玩法说明', W / 2, at.tabs[0].y - 64, 62, '#ffdf6a', 'center', 10);
+    at.tabs.forEach((r, i) => {
+      const on = r.page === help.page;
+      plate(r, on ? '#ffc84a' : 'rgba(255,255,255,0.1)', 20);
+      text(PAGES[i][1], ...middle(r), 32, on ? '#4a2805' : '#cfc4e6');
+    });
+    if (help.page === 'play') drawHow(at); else if (help.page === 'synergy') drawSynergies(at, help.tag, field); else drawMonsters(at);
+    if (help.start) { panel(layout.back, ['#ffc84a', '#e08a1a'], '#fff0b0', 24, 4); text('知道了，开始', ...middle(layout.back), 38, '#4a2805'); return; }
+    plate(layout.back, 'rgba(255,255,255,0.14)', 24);
+    text('返回', ...middle(layout.back), 36, '#efe8ff');
+  }
+
   // ---- 选难度 ----
   const MODE_LOOK = {
     easy: { colors: ['rgba(62,150,96,0.95)', 'rgba(22,70,58,0.96)'], edge: '#b8f0a8', face: 'grunt', line: '新手从这里开始' },
     hard: { colors: ['rgba(178,56,64,0.95)', 'rgba(74,18,44,0.96)'], edge: '#ffb49a', face: 'warlord', line: '怪更厚，特性多' },
-    hell: { colors: ['rgba(122,50,158,0.96)', 'rgba(38,12,58,0.97)'], edge: '#ff9d5c', face: 'boss', line: '每波都带特性' },
+    hell: { colors: ['rgba(122,50,158,0.96)', 'rgba(38,12,58,0.97)'], edge: '#ff9d5c', face: 'boss', line: '看你能守到第几波' },
   };
-  function drawMenu(records) {
+  // 选地图：两边的箭头换一张，背后的画面跟着换
+  function drawPlace(r, map) {
+    const ids = Object.keys(MAPS);
+    const at = ids.indexOf(map);
+    plate(r, 'rgba(18,12,28,0.66)', 26);
+    text(MAPS[map].name, r.x + r.w / 2, r.y + 36, 38, '#ffe9a0', 'center', 7);
+    text(MAPS[map].desc, r.x + r.w / 2, r.y + 70, 22, '#f0e6ff');
+    ids.forEach((_, i) => { g.beginPath(); g.arc(r.x + r.w / 2 + (i - (ids.length - 1) / 2) * 20, r.y + r.h - 1, i === at ? 6 : 4, 0, Math.PI * 2); g.fillStyle = i === at ? '#ffd84a' : 'rgba(255,255,255,0.55)'; g.fill(); });
+    for (const [b, d] of [[sideOf(r, -1), -1], [sideOf(r, 1), 1]]) {
+      panel(b, ['#ffc84a', '#e08a1a'], '#fff0b0', 24, 4);
+      const [x, y] = middle(b);
+      g.beginPath(); g.moveTo(x - 10 * d, y - 19); g.lineTo(x + 13 * d, y); g.lineTo(x - 10 * d, y + 19);
+      g.lineWidth = 9; g.lineCap = g.lineJoin = 'round'; g.strokeStyle = '#4a2805'; g.stroke();
+    }
+  }
+  const sideOf = (r, d) => ({ x: d < 0 ? r.x - 92 : r.x + r.w + 12, y: r.y + 8, w: 80, h: 80 });
+
+  function drawMenu(records, map) {
     const f = g.createLinearGradient(0, 0, 0, H);
     for (const [q, a] of [[0, 0.78], [0.27, 0.3], [0.4, 0.05], [0.58, 0.1], [0.72, 0.7], [1, 0.9]]) f.addColorStop(q, `rgba(24,14,38,${a})`);
     g.fillStyle = f;
@@ -835,6 +1088,8 @@ export function createHud(platform, scene) {
     text(platform.title, W / 2, y, 122, shine, 'center', 20);
     text('智取怪物金币，守住宝库', W / 2, y + 96, 32, '#ffe9c8', 'center', 7);
     rankButton(layout.rankAtMenu, SHADE);
+    helpButton(layout.helpAtMenu, SHADE);
+    if (Object.keys(MAPS).length > 1) drawPlace(layout.place, map);
     text('选个难度开始', 26, layout.modes[0].y - 46, 34, '#fff3dc', 'left', 6);
     for (const r of layout.modes) {
       const mode = MODES[r.mode];
@@ -843,21 +1098,21 @@ export function createHud(platform, scene) {
       panel(r, look.colors, look.edge, 26, 4);
       const x = r.x + r.w / 2;
       g.drawImage(scene.mugshot(look.face), x - 66, r.y + 2, 132, 132);
-      text(mode.name, x, r.y + 152, 50, '#ffffff', 'center', 8);
-      text(`${mode.waves.length} 波`, x, r.y + 200, 34, '#ffe9a0', 'center', 6);
+      text(mode.endless ? modeTitle(r.mode) : mode.name, x, r.y + 152, mode.endless ? 46 : 50, '#ffffff', 'center', 8);
+      text(mode.endless ? '不限波数' : `${mode.waves.length} 波`, x, r.y + 200, 34, '#ffe9a0', 'center', 6);
       text(look.line, x, r.y + 239, 25, 'rgba(255,255,255,0.85)');
       const bar = { x: r.x + 14, y: r.y + r.h - 64, w: r.w - 28, h: 50 };
       plate(bar, 'rgba(14,8,22,0.45)', 14);
-      text(best.wins ? `已通关 ${best.wins} 次` : best.wave ? `最远第 ${best.wave} 波` : '还没玩过', ...middle(bar), 26, best.wins ? '#ffe27a' : '#e6dcf4');
+      text(best.wins && !mode.endless ? `已通关 ${best.wins} 次` : best.wave ? `最远第 ${best.wave} 波` : '还没玩过', ...middle(bar), 26, best.wins || (mode.endless && best.wave) ? '#ffe27a' : '#e6dcf4');
     }
   }
 
   // ---- 暂停 ----
-  function drawPause(s, muted, music) {
+  function drawPause(s, muted, music, leaving) {
     g.fillStyle = 'rgba(18,12,28,0.72)';
     g.fillRect(0, 0, W, H);
     text('暂停', W / 2, layout.resume.y - 96, 72, '#fff3dc', 'center', 10);
-    text(`${MODES[s.mode].name}难度 · 第 ${s.wave}/${s.plan.length} 波`, W / 2, layout.resume.y - 36, 28, '#cfc4e6');
+    text(`${modeTitle(s.mode)} · 第 ${MODES[s.mode].endless ? s.wave : `${s.wave}/${lastWaveOf(s.mode)}`} 波`, W / 2, layout.resume.y - 36, 28, '#cfc4e6');
     panel(layout.resume, ['#ffc84a', '#e08a1a'], '#fff0b0', 22, 4);
     text('继续', ...middle(layout.resume), 38, '#4a2805');
     for (const [r, label, on, icon] of [[layout.sound, '音效', !muted, speaker], [layout.music, '音乐', music, notes]]) {
@@ -867,76 +1122,86 @@ export function createHud(platform, scene) {
       text(label, r.x + 86, r.y + r.h / 2 + 2, 33, '#ffffff', 'left');
       text(on ? '开' : '关', r.x + r.w - 32, r.y + r.h / 2 + 2, 33, on ? '#9dff8a' : '#ff9a86', 'right');
     }
-    plate(layout.quit, 'rgba(255,255,255,0.13)', 22);
-    text('重新选难度', ...middle(layout.quit), 33, '#ffd0c0');
-  }
-
-  // 只在新手阶段给提示，其余时候让画面空着
-  function hintFor(game, message) {
-    const s = game.state;
-    if (message) return { text: message, warn: true };
-    if (s.phase === 'relic') return {};
-    const field = s.towers.filter(Boolean);
-    if (!field.length) return { text: '把塔卡拖到石台上，或者点卡再点石台' };
-    if (s.wave <= 3 && field.every((t) => t.level === 0) && s.towers.some((t, i) => t && s.gold >= game.upgradePrice(i))) return { text: '点场上的单位，可以升级或卖出' };
-    return {};
+    helpButton(layout.help, 'rgba(255,255,255,0.13)', 46, 40);
+    plate(layout.quit, leaving ? 'rgba(170,46,40,0.85)' : 'rgba(255,255,255,0.13)', 22);
+    text(leaving ? '再点一次，结束这局' : MODES[s.mode].endless && s.wave ? '结束并结算' : '重新选难度', ...middle(layout.quit), 33, '#ffd0c0');
   }
 
   return {
     resize,
-    // ui：{ screen: menu | play | pause | rank, focus: { slot, card, pad, tag, special, odds, over }, drag: 手指位置, grow, message, banner, records, runs, rank, speed, muted, music, chart: 伤害面板展开还是收起，不传就展开, reveal: 结算画面的出场进度, record: 这一局刷新了最高纪录 }
-    draw(game, { screen, focus, drag, grow, message, banner, records, runs, rank, speed, muted, music, chart = true, reveal = 1, record = false }) {
+    tips,
+    // ui：{ screen: menu | play | pause | rank | help, focus: { slot, card, pad, moving: 正给选中的单位挑新位置, tag, special, odds, over }, drag: 手指位置, grow, clock, message: { text, sub, warn, need, lack, at } 地图中间的提示, dealt: 换过一手卡之后过了几秒, banner, records, runs, rank, help, speed, muted, music, chart: 伤害面板展开还是收起，不传就展开, reveal: 结算画面的出场进度, record: 这一局刷新了最高纪录, far: 无尽模式比以前守得都久, leaving: 点过一次“结束并结算” }
+    draw(game, { screen, focus, drag, grow, clock = 0, message, dealt = 1, banner, records, runs, rank, help, speed, muted, music, chart = true, reveal = 1, record = false, far = false, leaving = false }) {
       const s = game.state;
-      const menu = screen === 'menu' || screen === 'rank'; // 都不显示对局里的东西
-      const hint = menu ? {} : hintFor(game, message);
+      const menu = screen === 'menu' || screen === 'rank' || screen === 'help'; // 都不显示对局里的东西
       const over = s.phase === 'won' || s.phase === 'lost';
       const relic = s.phase === 'relic';
+      const { pads } = MAPS[s.map];
       const field = !menu && !over; // 正在打：顶栏、底栏都在
       const live = field && screen !== 'pause'; // 没暂停：说明、横幅、按钮才出现
       const next = field ? nextSpecial(s) : null;
       const levels = s.towers.map((t) => t && t.type + t.level);
 
       // 金币跳得很勤，隔几帧画一次就够
-      const top = field ? JSON.stringify([s.lives, s.wave, Math.ceil(s.waveTimer), bossLife(s), s.synergies, next, focus.tag, focus.special, speed]) : null;
+      const top = field ? JSON.stringify([s.lives, s.wave, Math.ceil(s.waveTimer), bossLife(s), s.synergies, next, focus.tag, focus.special, speed, message?.need === 'gold']) : null;
       goldAt += 1;
       if (top === null || goldAt >= GOLD_EVERY || !layers.top.key?.endsWith(top)) {
         goldAt = 0;
-        paint('top', top && `${s.gold}|${top}`, () => { drawTop(s); drawRow(s, focus, speed); });
+        paint('top', top && `${s.gold}|${top}`, () => { drawTop(s, message?.need === 'gold'); drawRow(s, focus, speed); });
       }
       const rich = (cost) => cost !== null && s.gold >= cost;
-      paint('bottom', field ? JSON.stringify([s.hand, s.hand.map((id) => rich(UNITS[id].cost)), levels, s.synergies, s.popCap, game.popPrice(), rich(game.popPrice()), game.refreshPrice(), rich(game.refreshPrice()), s.freeRefreshes, s.refreshes, s.wave, focus.slot]) : null, () => {
-        drawButtons(game);
-        s.hand.forEach((_, i) => drawCard(game, i, focus));
-      });
+      paint('bottom', field ? JSON.stringify([s.hand, s.hand.map((id) => rich(UNITS[id].cost)), levels, s.synergies, s.popCap, focus.slot]) : null, () => s.hand.forEach((_, i) => drawCard(game, i, focus)));
+      if (field) put(layers.bottom, pop(Math.min(1, dealt / 0.3)), 0.5, (layout.cards[0].y + 85) / H); // 换了一手卡，让它们弹一下
+      if (damage.of !== s) lit = {}; // 换了一局
+      const on = field && s.phase === 'play' ? calls(game) : {};
+      paint('pop', field ? JSON.stringify([game.popUsed(), s.popCap, game.popPrice(), rich(game.popPrice()), on.pop]) : null, () => drawPop(game, on.pop));
+      paint('refresh', field ? JSON.stringify([game.refreshPrice(), rich(game.refreshPrice()), s.freeRefreshes, s.refreshes, game.odds(), on.refresh]) : null, () => drawRefresh(game, on.refresh));
+      if (field) { beat('pop', on.pop, message?.need === 'pop' && rich(game.popPrice()), clock); beat('refresh', on.refresh, false, clock); }
       const any = focus.card || focus.pad !== null || focus.tag || focus.special || focus.odds;
       const stats = focus.pad !== null && s.towers[focus.pad]?.s;
-      paint('info', live && (hint.text || any) ? JSON.stringify([focus, hint, levels, s.synergies, s.popCap, s.wave, focus.special && next, stats && [Math.round(stats.atk), stats.haste.toFixed(2), stats.range]]) : null, () => drawInfo(game, focus, hint));
+      paint('info', live && any ? JSON.stringify([focus, levels, s.synergies, s.popCap, s.wave, focus.special && next, stats && [Math.round(stats.atk), stats.haste.toFixed(2), stats.range]]) : null, () => drawInfo(game, focus));
       damage.at += 1;
-      if (damage.of !== s || damage.at >= DAMAGE_EVERY) damage = { ...damage, of: s, at: 0, rows: field ? damageRows(s, damageLimit()) : [] };
+      if (damage.of !== s || damage.at >= DAMAGE_EVERY) damage = { ...damage, of: s, at: 0, rows: field ? damageRows(s, damageLimit(s.map)) : [] };
       const showDamage = live && !relic && !banner && damage.rows.length > 0; // 横幅出来时让开
       const open = chart;
-      damage.tap = showDamage ? { ...damageBox(), ...(open ? { h: DAMAGE.head + damage.rows.length * DAMAGE.row + 6 } : { x: W - 10 - 112, w: 112, h: DAMAGE.head }), open } : null; // 展开时点面板哪里都能收起
+      damage.tap = showDamage ? { ...damageBox(damage.rows, open), open } : null; // 展开时点面板哪里都能收起
       paint('damage', showDamage ? JSON.stringify([open, open && damage.rows.map((o) => [o.name, short(o.amount)])]) : null, () => drawDamage(damage.rows, open));
       paint('banner', live && !relic && banner ? banner.text : null, () => drawBanner(banner));
-      if (live && !relic && focus.pad !== null && s.towers[focus.pad]) {
+      const chosen = focus.pad !== null && s.towers[focus.pad];
+      if (live && !relic && chosen && !focus.moving) {
         placeBubble(game, focus);
         const cost = game.upgradePrice(focus.pad);
-        paint('bubble', JSON.stringify([focus.pad, levels[focus.pad], cost, rich(cost), game.sellPrice(focus.pad)]), () => drawBubble(game, focus), { x: bubble.up.x - 12, y: bubble.up.y - 10 });
+        paint('bubble', JSON.stringify([focus.pad, levels[focus.pad], cost, rich(cost), game.moveWait(focus.pad), game.sellPrice(focus.pad)]), () => drawBubble(game, focus), { x: bubble.up.x - 12, y: bubble.up.y - 10 });
         put(layers.bubble, grow, bubble.x / W, bubble.y / H); // 弹出来的过程只缩放，不重画
       } else { bubble = null; paint('bubble', null); }
-      if (live && drag && focus.card) {
+      const held = focus.card ? [focus.card, 0] : focus.moving && chosen && [chosen.type, chosen.level]; // 手里拖着的卡或单位
+      if (live && drag && held) {
         const p = toDesign(drag);
-        const foot = focus.over === null ? { x: p.x, y: p.y - 30 } : spot(PADS[focus.over][0], 0.1, PADS[focus.over][1]); // 到了石台上就吸过去
+        const foot = focus.over === null ? { x: p.x, y: p.y - 30 } : spot(pads[focus.over][0], 0.1, pads[focus.over][1]); // 到了石台上就吸过去
         const at = { x: foot.x - GHOST / 2, y: foot.y - GHOST * 0.94 };
-        paint('ghost', focus.card, () => g.drawImage(scene.portrait(focus.card), at.x, at.y, GHOST, GHOST), at);
+        paint('ghost', held.join(':'), () => g.drawImage(scene.portrait(...held), at.x, at.y, GHOST, GHOST), at);
         move(layers.ghost, at, 0.92, foot.x / W, foot.y / H);
       } else paint('ghost', null);
-      const stage = screen === 'rank' ? [rank, runs] : menu ? [records] : over ? [s.phase, s.stolen, game.popUsed(), reveal] : screen === 'pause' ? [muted, music, s.wave, relic && [s.relicOffer, s.relicRerolls]] : relic ? [s.relicOffer, s.relicRerolls] : null;
+      const note = live && !relic && !drag && message;
+      if (note) {
+        const lane = spot(0, 0, MAPS[s.map].talk).y; // 写在两排石台之间的路上
+        const button = bubble ? bubble.y - BUBBLE.h / 2 : -999;
+        const y = Math.abs(button - lane) < 112 ? button - 112 : lane; // 撞上单位头顶的按钮，就挪到按钮上面
+        const past = clock - (note.at ?? -9);
+        const sub = note.sub ?? wayOut(game, note);
+        const at = { x: (W - TOAST.w) / 2, y: y - TOAST.h / 2 };
+        paint('toast', JSON.stringify([note.text, sub, note.warn, Math.round(y)]), () => drawToast(note.text, sub, note.warn, y), at);
+        const shake = note.warn ? Math.sin(past * 45) * 12 * Math.max(0, 1 - past / 0.45) : 0;
+        move(layers.toast, { ...at, x: at.x + shake }, pop(Math.min(1, past / 0.22)), 0.5, y / H);
+      } else paint('toast', null);
+      const onField = help?.from === 'pause' ? s.towers.filter(Boolean).map((t) => t.type) : null; // 从对局里点开的说明
+      const stage = screen === 'rank' ? [rank, runs] : screen === 'help' ? [help, onField] : menu ? [records, s.map] : over ? [s.phase, s.stolen, game.popUsed(), reveal, far] : screen === 'pause' ? [muted, music, leaving, s.wave, relic && [s.relicOffer, s.relicRerolls]] : relic ? [s.relicOffer, s.relicRerolls] : null;
       paint('stage', stage && JSON.stringify([screen, stage]), () => {
         if (screen === 'rank') drawRank(rank, runs);
-        else if (menu) drawMenu(records);
-        else if (over) drawEnd(game, records[s.mode], reveal, record);
-        else { if (relic) drawRelics(s); if (screen === 'pause') drawPause(s, muted, music); }
+        else if (screen === 'help') drawHelp(help, onField);
+        else if (menu) drawMenu(records, s.map);
+        else if (over) drawEnd(game, records[s.mode], reveal, record, far);
+        else { if (relic) drawRelics(s); if (screen === 'pause') drawPause(s, muted, music, leaving); }
       });
       scene.label(live && !relic ? unitLabels(game, focus) : []);
     },
@@ -946,7 +1211,7 @@ export function createHud(platform, scene) {
     padAt(point, state, reach = 76) {
       const { x, y } = toDesign(point);
       let best = null;
-      PADS.forEach(([px, pz], index) => {
+      MAPS[state.map].pads.forEach(([px, pz], index) => {
         const p = spot(px, state.towers[index] ? 0.5 : 0.2, pz);
         const d = Math.hypot(p.x - x, (p.y - y) * 0.85);
         if (d < reach && (!best || d < best.d)) best = { index, d };
@@ -954,7 +1219,7 @@ export function createHud(platform, scene) {
       return best && best.index;
     },
     // 点到了什么：{ kind, index }
-    pick(point, state, screen, focus, rank) {
+    pick(point, state, screen, focus, rank, help) {
       const { x, y } = toDesign(point);
       const near = (r, d = 0) => !!r && inside({ x: r.x - d, y: r.y - d, w: r.w + d * 2, h: r.h + d * 2 }, x, y);
       const first = (...kinds) => { const kind = kinds.find((q) => near(layout[q])); return kind ? { kind } : null; };
@@ -964,7 +1229,17 @@ export function createHud(platform, scene) {
         if (rank?.tab === 'friends' && rank.state === 'denied' && near(layout.grant, 6)) return { kind: 'grant' };
         return near(layout.back, 8) ? { kind: 'back' } : null;
       }
+      if (screen === 'help') {
+        const r = layout.guide.tabs.find((o) => near(o));
+        if (r) return { kind: 'page', page: r.page };
+        const chip = help?.page === 'synergy' && layout.guide.chips.find((o) => near(o, 3));
+        if (chip) return { kind: 'look', tag: chip.tag };
+        return near(layout.back, 8) ? { kind: 'back' } : null;
+      }
       if (screen === 'menu') {
+        if (near(layout.helpAtMenu, 6)) return { kind: 'help' };
+        const step = Object.keys(MAPS).length > 1 && [-1, 1].find((d) => near(sideOf(layout.place, d), 6));
+        if (step) return { kind: 'place', step };
         if (near(layout.rankAtMenu, 6)) return { kind: 'rank' };
         const r = layout.modes.find((o) => near(o));
         return r ? { kind: 'mode', mode: r.mode } : null;
@@ -975,7 +1250,7 @@ export function createHud(platform, scene) {
         const kind = ['again', 'menu', 'rank'].find((q) => inside(at[q], p.x, p.y));
         return kind ? { kind } : null;
       }
-      if (screen === 'pause') return first('resume', 'sound', 'music', 'quit');
+      if (screen === 'pause') return first('resume', 'help', 'sound', 'music', 'quit');
       if (state.phase === 'play' && near(layout.speed, 4)) return { kind: 'speed' };
       if (near(layout.pause, 9)) return { kind: 'pause' };
       if (state.phase === 'relic') {
@@ -985,6 +1260,7 @@ export function createHud(platform, scene) {
       }
       if (focus.pad !== null && bubble) {
         if (near(bubble.up, 4)) return { kind: 'upgrade' };
+        if (near(bubble.move, 4)) return { kind: 'move' };
         if (near(bubble.sell, 4)) return { kind: 'sell' };
       }
       if (near(damage.tap, 5)) return { kind: 'chart', open: damage.tap.open };
