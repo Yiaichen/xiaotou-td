@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createFriends, createWechatPlatform } from '../src/platform/wechat.js';
+import { createBoard } from '../src/platform/wechat-board.js';
 
 const safeArea = (menu) => {
   globalThis.wx = {
@@ -161,6 +162,79 @@ test('好友榜脚本：按金币排序、标出自己、跳过没成绩的人�
     hear({ type: 'scroll', by: 50 });
     assert.equal(texts.length, 0);
   } finally { delete globalThis.wx; delete globalThis.requestAnimationFrame; }
+});
+
+// ---- 全服榜 ----
+test('打好的微信包：没填云环境就不带全服榜；填了就带上云函数，但不算进游戏包', async () => {
+  const at = (f) => new URL(`../${f}`, import.meta.url);
+  const [{ env }, config, code] = await Promise.all([readFile(at('platforms/wechat/cloud.json'), 'utf8').then(JSON.parse), readFile(at('dist/wechat/project.config.json'), 'utf8').then(JSON.parse), readFile(at('dist/wechat/game.js'), 'utf8')]);
+  const on = !!env.trim();
+  assert.equal(code.includes('callFunction'), on);
+  assert.equal(code.includes('requirePrivacyAuthorize'), on);
+  assert.equal(config.cloudfunctionRoot, on ? 'cloud/' : undefined);
+  assert.equal(config.packOptions?.ignore.some((o) => o.type === 'folder' && o.value === 'cloud') ?? false, on);
+  assert.equal(await readFile(at('dist/wechat/cloud/board/board.js')).then(() => true, () => false), on);
+  assert.equal(config.appid, JSON.parse(await readFile(at('platforms/wechat/project.config.json'), 'utf8')).appid);
+});
+
+test('全服榜：连不上、太久没回话都当没连上，只回答一次；老版本微信没有云开发就不做', () => {
+  const real = globalThis.setTimeout;
+  let late = null;
+  globalThis.setTimeout = (fn) => { late = fn; return 0; };
+  try {
+    globalThis.wx = {};
+    assert.equal(createBoard('env-1'), null);
+    let call = null;
+    globalThis.wx = { cloud: { init: ({ env }) => assert.equal(env, 'env-1'), callFunction: (o) => { call = o; } } };
+    const board = createBoard('env-1');
+    const got = [];
+    board.ask({ name: '阿七' }, (r) => got.push(r));
+    assert.deepEqual([call.name, call.data], ['board', { name: '阿七' }]);
+    call.success({ result: { ok: true } });
+    late();
+    assert.deepEqual(got, [{ ok: true }]);
+    board.ask({}, (r) => got.push(r));
+    late();
+    call.success({ result: { ok: true } });
+    assert.deepEqual(got, [{ ok: true }, null]);
+    board.ask({}, (r) => got.push(r));
+    call.fail({});
+    assert.equal(got.length, 3);
+  } finally { globalThis.setTimeout = real; delete globalThis.wx; }
+});
+
+test('起昵称和写宣言：先要同意隐私指引；键盘不拦拼音，超过字数自己截掉（昵称 8 个、宣言 10 个）；收起键盘后不再收字', () => {
+  const on = {};
+  let shown = null;
+  let agree = true;
+  globalThis.wx = {
+    cloud: { init() {} }, onKeyboardInput: (f) => { on.input = f; }, onKeyboardComplete: (f) => { on.complete = f; },
+    showKeyboard: (o) => { shown = o; }, hideKeyboard() { on.complete({ value: '收起时又来一次' }); },
+    requirePrivacyAuthorize: ({ success, fail }) => (agree ? success() : fail()),
+  };
+  try {
+    const board = createBoard('env-1');
+    const said = [];
+    board.agree((yes) => said.push(yes));
+    agree = false;
+    board.agree((yes) => said.push(yes));
+    assert.deepEqual(said, [true, false]);
+    const typed = [];
+    board.type('阿七', board.limit.name, (v) => typed.push(v), (v) => typed.push(`完：${v}`));
+    assert.equal(shown.defaultValue, '阿七');
+    assert.ok(shown.maxLength >= 30, '拼音没选好字之前也占长度');
+    on.input({ value: '一二三四五六七八九十' });
+    on.input({ value: '🐟🐟🐟🐟🐟🐟🐟🐟🐟' });
+    on.complete({ value: '阿八' });
+    assert.deepEqual(typed, ['一二三四五六七八', '🐟🐟🐟🐟🐟🐟🐟🐟', '完：阿八']);
+    board.type('阿七', board.limit.name, (v) => typed.push(v), (v) => typed.push(v));
+    board.hush();
+    on.input({ value: '晚了' });
+    assert.equal(typed.length, 3);
+    board.type('', board.limit.words, (v) => typed.push(v), () => {});
+    on.input({ value: '一二三四五六七八九十十一' });
+    assert.equal(typed[3], '一二三四五六七八九十');
+  } finally { delete globalThis.wx; }
 });
 
 // ---- 打到一半的一局 ----

@@ -7,10 +7,11 @@ import { MAPS } from '../src/core/maps.js';
 export const SIZE = { w: 390, h: 844, dpr: 2 };
 
 // disk：手机里存着的东西 { saved 纪录和设置, run 打到一半的一局 }。同一个 disk 再开一次，就是关掉重开
-export function phone(saved = null, { disk = { saved, run: null }, seed = 3 } = {}) {
+// world：全服榜，不给就没有
+export function phone(saved = null, { disk = { saved, run: null }, seed = 3, world = null } = {}) {
   const box = { disk, frames: [], point: null, see: null, writes: [], get saved() { return disk.saved; } };
   const platform = fakeStage({
-    size: () => SIZE, onPointer: (fn) => { box.point = fn; }, onResize() {}, onVisibility: (fn) => { box.see = fn; }, vibrate() {}, friends: null,
+    size: () => SIZE, onPointer: (fn) => { box.point = fn; }, onResize() {}, onVisibility: (fn) => { box.see = fn; }, vibrate() {}, friends: null, world,
     requestFrame: (fn) => { box.frames.push(fn); }, load: () => disk.saved, save: (data) => { disk.saved = JSON.parse(JSON.stringify(data)); },
     loadRun: () => disk.run, saveRun: (text, now) => { disk.run = text; box.writes.push(text ? (now ? 'now' : 'later') : 'none'); },
     audio: { open: () => { throw new Error('测试里不放声音'); }, read: async () => null },

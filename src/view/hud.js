@@ -12,7 +12,7 @@ import { W, createLayers } from './layers.js';
 import { font } from './font.js';
 import { CARD_BG, SHADE, createPen, inside, middle, pop } from './pen.js';
 import { unitScale } from './portraits.js';
-import { PITCH, drawRows } from './ranklist.js';
+import { PITCH, drawRows, scrollLimit } from './ranklist.js';
 import { GROUPS, HIDDEN_NOTE, HOW, PAGES, SPECIAL_NOTE, SYNERGY_NOTE, growNote, helpLayout, membersOf } from './help.js';
 
 const RANKS = ['white', 'blue', 'gold', 'red'];
@@ -57,6 +57,7 @@ export function damageRows({ damage, towers }, most) {
   return list;
 }
 
+const ADVICE = ['抵制不良游戏，拒绝盗版游戏。注意自我保护，谨防受骗上当。', '适度游戏益脑，沉迷游戏伤身。合理安排时间，享受健康生活。']; // 《健康游戏忠告》，一个字都不能改
 const damageHeight = (rows) => DAMAGE.head + rows * DAMAGE.row + 6;
 
 export function createHud(platform, scene) {
@@ -66,6 +67,7 @@ export function createHud(platform, scene) {
   const layers = createLayers(platform, scene);
   const { put, move, toDesign, spot } = layers;
   const paint = (name, key, fn, at) => layers.paint(name, key, (ctx) => { g = ctx; pen.use(ctx); fn(); }, at);
+  const boards = ['world', 'friends', 'mine'].filter((tab) => tab === 'mine' || platform[tab]); // 排行榜有哪几页
   const { inline } = platform; // 抖音要求按钮不小于 88 见方、字尽量大，所以下面有几处尺寸不同
   const BUBBLE = inline ? { w: 132, h: 98, gap: 8, up: 33, down: 71, big: 32, small: 28, note: 24 } : { w: 116, h: 82, gap: 8, up: 28, down: 58, big: 27, small: 25, note: 21 }; // 单位头顶的一个按钮
   const ZOOM = inline ? 1.2 : 1; // 伤害面板放大多少
@@ -104,7 +106,12 @@ export function createHud(platform, scene) {
     const mid = H * 0.5;
     const row = (i) => ({ x: 150, y: mid - 180 + i * 104, w: 420, h: 84 });
     const sound = platform.muteButton;
-    const menuY = (corner ? Math.min(floor, corner.y + 12) : floor) - 24 - 330;
+    const adviceH = platform.advice ? 56 : 0; // 最下面两行《健康游戏忠告》
+    const menuY = (corner ? Math.min(floor, corner.y + 12) : floor) - 24 - 330 - adviceH;
+    const list = { x: 40, y: top + 250, w: W - 80, h: floor - 24 - 88 - 26 - (top + 250) };
+    const own = { x: list.x, y: list.y + list.h - 106, w: list.w, h: 106 };
+    const tabW = (list.w - 10 * (boards.length - 1)) / boards.length;
+    const nameY = top + 96; // 起昵称的框要在键盘上面
     layout = {
       ...(inline ? inlineTop(top) : barTop(top, safe.topRight / k)),
       info: { x: 10, y: infoY, w: W - 20, h: 114 },
@@ -123,12 +130,19 @@ export function createHud(platform, scene) {
       stay: { x: 80, y: mid + 6, w: W - 160, h: 88 }, fresh: { x: 80, y: mid + 114, w: W - 160, h: 80 },
       rankAtMenu: inline ? null : { x: W - 20 - 206, y: menuY - 16 - 66, w: 206, h: 66 },
       // 排行榜画面
-      tabs: ['friends', 'mine'].map((tab, i) => ({ tab, x: 40 + i * 325, y: top + 158, w: 315, h: 72 })),
-      list: { x: 40, y: top + 250, w: W - 80, h: floor - 24 - 88 - 26 - (top + 250) },
+      tabs: boards.map((tab, i) => ({ tab, x: list.x + i * (tabW + 10), y: top + 158, w: tabW, h: 72 })),
+      list,
+      // 全服榜：上面能滚动，最下面一条是自己
+      fields: Object.keys(MAPS).map((map, i, all) => ({ map, x: list.x + i * ((list.w + 10) / all.length), y: list.y, w: (list.w + 10) / all.length - 10, h: 64 })),
+      crowd: { ...list, y: list.y + 80, h: own.y - 18 - list.y - 80 }, own, rename: { x: own.x + own.w - 116, y: own.y, w: 116, h: own.h },
+      naming: { x: 40, y: nameY, w: W - 80, h: 430 }, type: { x: 80, y: nameY + 150, w: W - 160, h: 92 },
+      unname: { x: 80, y: nameY + 314, w: 200, h: 88 }, enroll: { x: 300, y: nameY + 314, w: W - 380, h: 88 },
       grant: { x: 210, y: top + 480, w: 300, h: 84 },
       back: { x: 210, y: floor - 24 - 88, w: 300, h: 88 },
+      back2: { x: list.x, y: floor - 24 - 88, w: 230, h: 88 }, speak: { x: list.x + 246, y: floor - 24 - 88, w: list.w - 246, h: 88 }, // 前 10 名：返回让到左边，右边写获奖宣言
       titleY: Math.max(top + (inline ? 90 : 150), H * 0.13),
     };
+    layout.advice = adviceH ? floor - 50 : null;
     layout.guide = helpLayout(layout.list);
     const { head, field, strip } = layout; // field：顶栏到哪为止，下面是地图
     layers.add('top', { x: 0, y: top - 6, w: W, h: head });
@@ -843,7 +857,7 @@ export function createHud(platform, scene) {
 
   // reveal 从 0 到 1：横幅弹出、金币往上数、条子长出来
   // 无尽模式总会守不住，所以不说输赢，只说守到第几波；far：比以前都远，按赢了的样子画
-  function drawEnd(game, best, reveal, record, far) {
+  function drawEnd(game, best, reveal, record, far, seat) {
     const s = game.state;
     const { endless } = MODES[s.mode];
     const won = s.phase === 'won' || far;
@@ -924,19 +938,20 @@ export function createHud(platform, scene) {
     plate(at.menu, 'rgba(255,255,255,0.13)', 22);
     const harder = Object.keys(MODES)[Object.keys(MODES).indexOf(s.mode) + 1];
     text(won && harder ? `挑战${MODES[harder].name}` : '换难度', ...middle(at.menu), 31, '#efe8ff');
-    if (at.rank) rankButton(at.rank, 'rgba(255,255,255,0.13)');
+    if (at.rank) rankButton(at.rank, 'rgba(255,255,255,0.13)', seat);
     g.restore();
   }
 
   // ---- 排行榜 ----
-  function rankButton(r, fill) { // 奖杯图标 + 字
+  function rankButton(r, fill, label = '排行榜') { // 奖杯图标 + 字
     plate(r, fill, 22);
-    const [x, y] = [r.x + r.w / 2 - 62, r.y + r.h / 2];
+    const size = Math.min(32, Math.floor(32 * (r.w - 62) / pen.wide(label, 32)));
+    const [x, y] = [r.x + (r.w - pen.wide(label, size)) / 2 - 14, r.y + r.h / 2];
     g.strokeStyle = g.fillStyle = '#ffd24a';
     g.lineWidth = 3.5;
     g.beginPath(); g.arc(x - 9, y - 6, 6, Math.PI * 0.5, Math.PI * 1.5); g.moveTo(x + 9, y - 12); g.arc(x + 9, y - 6, 6, -Math.PI * 0.5, Math.PI * 0.5); g.stroke();
     g.beginPath(); g.moveTo(x - 10, y - 15); g.lineTo(x + 10, y - 15); g.lineTo(x + 8, y - 1); g.lineTo(x + 2.5, y + 5); g.lineTo(x + 2.5, y + 10); g.lineTo(x + 9, y + 15); g.lineTo(x - 9, y + 15); g.lineTo(x - 2.5, y + 10); g.lineTo(x - 2.5, y + 5); g.lineTo(x - 8, y - 1); g.closePath(); g.fill();
-    text('排行榜', x + 28, y + 2, 32, '#fff3dc', 'left');
+    text(label, x + 28, y + 2, size, '#fff3dc', 'left');
   }
   function helpButton(r, fill, left = 36, gap = 28) { // 圆圈里一个问号 + 字
     plate(r, fill, 22);
@@ -951,32 +966,86 @@ export function createHud(platform, scene) {
     denied: ['看好友成绩，需要你允许', '使用微信朋友信息'],
     failed: ['好友榜暂时打不开', '先看看自己的战绩吧'],
   };
-  // rank：{ tab: friends | mine, state: loading | ok | denied | failed }。好友榜的内容由微信画在 list 这块地方
+  const TAB = { world: '无尽全服榜', friends: '好友榜', mine: '我的战绩' };
+  const feat = (o) => [MODES[o.mode]?.name, o.won && !MODES[o.mode]?.endless ? '通关' : `第 ${o.wave} 波`];
+  const winner = (rank) => rank?.tab === 'world' && rank.state === 'ok' && rank.board.mine?.words !== undefined; // 在前 10 名里，能写获奖宣言
+  // 全服榜。map：哪张地图的榜；board：云端给的 { list, mine }；can：在这张地图上有成绩可以上榜；refused：没同意隐私指引
+  function drawWorld({ map, state, board, offset = 0, can, refused }) {
+    const { crowd, own, rename } = layout;
+    for (const r of layout.fields) {
+      const on = r.map === map;
+      plate(r, on ? 'rgba(255,200,74,0.24)' : 'rgba(255,255,255,0.07)', 18);
+      text(MAPS[r.map].name, ...middle(r), 27, on ? '#ffdf6a' : '#b9aecb');
+    }
+    const lines = { loading: ['正在读取全服榜…'], failed: ['全服榜暂时打不开', '过一会儿再试，不影响玩游戏'] }[state] || (board.list.length ? [] : ['这张地图还没有人上榜', '打一局无尽模式，来当第一名']);
+    lines.forEach((line, i) => text(line, W / 2, crowd.y + 90 + i * 48, 32, '#cfc4e6'));
+    if (state === 'failed') { panel(layout.grant, ['#ffc84a', '#e08a1a'], '#fff0b0', 22, 4); text('再试一次', ...middle(layout.grant), 36, '#4a2805'); }
+    if (state !== 'ok') return;
+    const row = (o) => ({ name: o.name, score: o.stolen, note: `第 ${o.wave} 波`, me: o.me, rank: o.rank, say: o.words });
+    g.save();
+    g.beginPath(); g.rect(crowd.x, crowd.y, crowd.w, crowd.h); g.clip();
+    g.translate(crowd.x, crowd.y);
+    drawRows(g, board.list.map(row), { width: crowd.w, height: crowd.h, offset });
+    g.restore();
+    if (board.mine) {
+      g.save();
+      g.translate(own.x, own.y);
+      drawRows(g, [row({ ...board.mine, me: true, words: '' })], { width: own.w - rename.w - 10, height: own.h });
+      g.restore();
+      plate(rename, 'rgba(255,255,255,0.14)', 20);
+      text('改名', ...middle(rename), 32, '#efe8ff');
+    } else if (can) {
+      panel(own, ['#ffc84a', '#e08a1a'], '#fff0b0', 22, 4);
+      text(refused ? '同意隐私指引后才能上榜，点这里再试' : '起个昵称，登上全服榜', ...middle(own), refused ? 32 : 38, '#4a2805');
+    } else { plate(own, 'rgba(255,255,255,0.09)', 20); text('在这张地图打一局无尽模式，就能上榜', ...middle(own), 32, '#cfc4e6'); }
+  }
+  const PAPER = { name: ['起个昵称', '会和成绩一起给所有玩家看'], words: ['写获奖宣言', '前 10 名专属，所有玩家都能看到'] };
+  // 起昵称、写获奖宣言。naming：{ kind: name | words, text, why: 没成功的原因, busy: 正在检查 }
+  function drawNaming({ kind, text: name, why, busy }) {
+    const { naming: r, type, unname, enroll } = layout;
+    g.fillStyle = 'rgba(18,12,28,0.72)';
+    g.fillRect(page.x, 0, page.w, H);
+    panel(r, ['#4a3a6a', '#2a2040'], '#ffd87a', 30, 4);
+    text(PAPER[kind][0], W / 2, r.y + 58, 48, '#fff3dc', 'center', 8);
+    text(`${PAPER[kind][1]}，最多 ${platform.world.limit[kind]} 个字`, W / 2, r.y + 112, 27, '#e0d6f0');
+    plate(type, 'rgba(14,8,22,0.6)', 18);
+    text(name || '点这里输入', ...middle(type), 42, name ? '#ffffff' : '#9a8fb4');
+    if (why) text(why, W / 2, type.y + type.h + 38, 29, '#ff9a86');
+    plate(unname, 'rgba(255,255,255,0.13)', 22);
+    text('取消', ...middle(unname), 36, '#efe8ff');
+    panel(enroll, busy ? ['#8a7f9c', '#5c5470'] : ['#ffc84a', '#e08a1a'], '#fff0b0', 22, 4);
+    text(busy ? '正在检查…' : '就用它', ...middle(enroll), 38, busy ? '#efe8ff' : '#4a2805');
+  }
+  // rank：{ tab: world | friends | mine, state: loading | ok | denied | failed }，全服榜还有别的，见 drawWorld。好友榜的内容由微信画在 list 这块地方
   function drawRank(rank, runs) {
     g.fillStyle = 'rgba(24,15,36,0.97)';
     g.fillRect(page.x, 0, page.w, H);
     const { list, tabs } = layout;
     text('排行榜', W / 2, tabs[0].y - 64, 66, '#ffdf6a', 'center', 10);
-    if (platform.friends) {
+    if (tabs.length > 1) {
       for (const r of tabs) {
         const on = r.tab === rank.tab;
         plate(r, on ? '#ffc84a' : 'rgba(255,255,255,0.1)', 20);
-        text(r.tab === 'friends' ? '好友榜' : '我的战绩', ...middle(r), 32, on ? '#4a2805' : '#cfc4e6');
+        text(TAB[r.tab], ...middle(r), 32, on ? '#4a2805' : '#cfc4e6');
       }
     } else text('按偷到的金币排', W / 2, tabs[0].y + 26, 30, '#cfc4e6');
-    if (rank.tab === 'friends') {
+    if (rank.tab === 'world') drawWorld(rank);
+    else if (rank.tab === 'friends') {
       (NOTICE[rank.state] || []).forEach((line, i) => text(line, W / 2, list.y + 90 + i * 48, 32, '#cfc4e6'));
       if (rank.state === 'denied') { panel(layout.grant, ['#ffc84a', '#e08a1a'], '#fff0b0', 22, 4); text('去允许', ...middle(layout.grant), 36, '#4a2805'); }
     } else if (!runs.length) text('还没有战绩，先去偷一局吧', W / 2, list.y + 90, 32, '#cfc4e6');
     else {
-      const rows = runs.map((o) => ({ score: o.stolen, note: [MODES[o.mode].name, o.won && !MODES[o.mode].endless ? '通关' : `第 ${o.wave} 波`, o.at && day(o.at)].filter(Boolean).join(' · ') }));
+      const rows = runs.map((o) => ({ score: o.stolen, note: [...feat(o), o.at && day(o.at)].filter(Boolean).join(' · ') }));
       g.save();
       g.translate(list.x, list.y);
       drawRows(g, rows, { width: list.w, height: list.h, pitch: Math.min(PITCH, (list.h + 10) / 10) });
       g.restore();
     }
-    plate(layout.back, 'rgba(255,255,255,0.14)', 24);
-    text('返回', ...middle(layout.back), 36, '#efe8ff');
+    const back = winner(rank) ? layout.back2 : layout.back;
+    plate(back, 'rgba(255,255,255,0.14)', 24);
+    text('返回', ...middle(back), 36, '#efe8ff');
+    if (winner(rank)) { panel(layout.speak, ['#ffc84a', '#e08a1a'], '#fff0b0', 24, 4); text(rank.board.mine.words ? '改获奖宣言' : '写获奖宣言', ...middle(layout.speak), 38, '#4a2805'); }
+    if (rank.naming) drawNaming(rank.naming);
   }
 
   // ---- 玩法说明 ----
@@ -1209,6 +1278,7 @@ export function createHud(platform, scene) {
       plate(bar, 'rgba(14,8,22,0.45)', 14);
       text(best.wins && !mode.endless ? `已通关 ${best.wins} 次` : best.wave ? `最远第 ${best.wave} 波` : '还没玩过', ...middle(bar), 26, best.wins || (mode.endless && best.wave) ? '#ffe27a' : '#e6dcf4');
     }
+    if (layout.advice) ADVICE.forEach((line, i) => text(line, W / 2, layout.advice + i * 30, 22, 'rgba(255,255,255,0.78)'));
   }
 
   // ---- 暂停 ----
@@ -1245,8 +1315,8 @@ export function createHud(platform, scene) {
     resize,
     tips,
     // half：上一局没打完的状态，首页显示“继续上一局”；asking：想开新局，先问它怎么办；away：是切出去才暂停的；ready：倒数还剩几秒
-    // ui：{ screen: menu | ask | play | pause | rank | help, focus: { slot, card, pad, moving: 正给选中的单位挑新位置, fusing: 正挑和它融合的另一张, tag, special, odds, over }, drag: 手指位置, grow, clock, message: { text, sub, warn, need, lack, at } 地图中间的提示（inline 时写在顶栏下面那一条里）, dealt: 换过一手卡之后过了几秒, banner, records, runs, rank, help, speed, muted, music, chart: 伤害面板展开还是收起，不传就展开, reveal: 结算画面的出场进度, record: 这一局刷新了最高纪录, far: 无尽模式比以前守得都久, leaving: 点过一次“结束并结算”, known: 合成过的隐藏卡 }
-    draw(game, { screen, focus, drag, grow, clock = 0, message, dealt = 1, banner, records, runs, rank, help, speed, muted, music, chart = true, reveal = 1, record = false, far = false, leaving = false, known = [], half = null, asking = null, away = false, ready = 0 }) {
+    // ui：{ screen: menu | ask | play | pause | rank | help, focus: { slot, card, pad, moving: 正给选中的单位挑新位置, fusing: 正挑和它融合的另一张, tag, special, odds, over }, drag: 手指位置, grow, clock, message: { text, sub, warn, need, lack, at } 地图中间的提示（inline 时写在顶栏下面那一条里）, dealt: 换过一手卡之后过了几秒, banner, records, runs, rank, help, speed, muted, music, chart: 伤害面板展开还是收起，不传就展开, reveal: 结算画面的出场进度, record: 这一局刷新了最高纪录, far: 无尽模式比以前守得都久, leaving: 点过一次“结束并结算”, known: 合成过的隐藏卡, seat: 结算画面排行榜按钮上的字 }
+    draw(game, { screen, focus, drag, grow, clock = 0, message, dealt = 1, banner, records, runs, rank, help, speed, muted, music, chart = true, reveal = 1, record = false, far = false, leaving = false, known = [], half = null, asking = null, away = false, ready = 0, seat }) {
       const s = game.state;
       found = known;
       waiting = !!half;
@@ -1317,12 +1387,12 @@ export function createHud(platform, scene) {
         move('toast', { ...at, x: at.x + shake }, pop(Math.min(1, past / 0.22)), W / 2, y);
       } else if (!inline) paint('toast', null);
       const onField = help?.from === 'pause' ? s.towers.filter(Boolean).map((t) => t.type) : null; // 从对局里点开的说明
-      const stage = screen === 'rank' ? [rank, runs] : screen === 'help' ? [help, onField, found.length] : menu ? [records, s.map, half && [half.mode, half.wave, half.stolen], asking] : over ? [s.phase, s.stolen, game.popUsed(), reveal, far] : screen === 'pause' ? [muted, music, leaving, away, s.wave, relic && [s.relicOffer, s.relicRerolls]] : relic ? [s.relicOffer, s.relicRerolls] : null;
+      const stage = screen === 'rank' ? [rank, runs] : screen === 'help' ? [help, onField, found.length] : menu ? [records, s.map, half && [half.mode, half.wave, half.stolen], asking] : over ? [s.phase, s.stolen, game.popUsed(), reveal, far, seat] : screen === 'pause' ? [muted, music, leaving, away, s.wave, relic && [s.relicOffer, s.relicRerolls]] : relic ? [s.relicOffer, s.relicRerolls] : null;
       paint('stage', stage && JSON.stringify([screen, stage]), () => {
         if (screen === 'rank') drawRank(rank, runs);
         else if (screen === 'help') drawHelp(help, onField);
         else if (menu) { drawMenu(records, s.map, half); if (asking) drawAsk(half); }
-        else if (over) drawEnd(game, records[s.mode], reveal, record, far);
+        else if (over) drawEnd(game, records[s.mode], reveal, record, far, seat);
         else { if (relic) drawRelics(s); if (screen === 'pause') drawPause(s, muted, music, leaving, away); }
       });
       if (layout.count) {
@@ -1338,6 +1408,8 @@ export function createHud(platform, scene) {
     aim: (game, focus) => (inline && game.state.phase === 'relic' ? { ...focus, pad: null, card: null } : focus), // 开宝箱时没有压暗，射程圈先收起来
     // 好友榜画在屏幕的哪一块（逻辑像素），scale 是设计尺寸到逻辑像素的倍数
     listArea: () => ({ x: layout.list.x * k, y: layout.list.y * k, w: layout.list.w * k, h: layout.list.h * k, scale: k }),
+    // 全服榜往上推 dy（逻辑像素）以后，滚到哪里
+    slide: ({ board, offset = 0 }, dy) => Math.max(0, Math.min(scrollLimit(board.list.length, layout.crowd.h, board.list.filter((o) => o.words).length), offset + dy / k)),
     // 离手指最近的石台，太远就是 null
     padAt(point, state, reach = 76) {
       const { x, y } = toDesign(point);
@@ -1359,10 +1431,16 @@ export function createHud(platform, scene) {
       };
       const first = (...kinds) => { const kind = kinds.find((q) => near(layout[q])); return kind ? { kind } : null; };
       if (screen === 'rank') {
-        const r = platform.friends && layout.tabs.find((o) => near(o));
+        if (rank?.naming) return first('type', 'enroll', 'unname');
+        const r = boards.length > 1 && layout.tabs.find((o) => near(o));
         if (r) return { kind: 'tab', tab: r.tab };
+        const field = rank?.tab === 'world' && layout.fields.find((o) => near(o, 4));
+        if (field) return { kind: 'field', map: field.map };
+        if (winner(rank)) { if (near(layout.speak)) return { kind: 'speak' }; if (near(layout.back2)) return { kind: 'back' }; }
         if (rank?.tab === 'friends' && rank.state === 'denied' && near(layout.grant, 6)) return { kind: 'grant' };
-        return near(layout.back, 8) ? { kind: 'back' } : null;
+        if (rank?.tab === 'world' && rank.state === 'failed' && near(layout.grant, 6)) return { kind: 'tab', tab: 'world' };
+        if (rank?.tab === 'world' && rank.state === 'ok' && (rank.board.mine ? near(layout.rename, 4) : rank.can && near(layout.own))) return { kind: 'join' };
+        return !winner(rank) && near(layout.back, 8) ? { kind: 'back' } : null;
       }
       if (screen === 'help') {
         const r = layout.guide.tabs.find((o) => near(o));

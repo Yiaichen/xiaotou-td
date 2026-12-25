@@ -1,4 +1,4 @@
-// 微信小游戏适配。只有这个文件和 wechat-friends.js 能出现 wx。
+// 微信小游戏适配。只有这个文件、wechat-board.js 和 wechat-friends.js 能出现 wx。
 const KEY = 'thief-td-best';
 const RUN = 'thief-td-run'; // 打到一半的那一局
 const FRIENDS = 'scope.WxFriendInteraction'; // 授权名：使用你的微信朋友信息
@@ -57,8 +57,8 @@ export function createFriends(info) {
   };
 }
 
-// friends：传 createFriends 就带好友榜，不传就只有自己的战绩
-export function createWechatPlatform({ friends = null } = {}) {
+// friends：传 createFriends 就带好友榜；world：createBoard 做好的全服榜。都不传就只有自己的战绩
+export function createWechatPlatform({ friends = null, world = null } = {}) {
   const canvas = patch(wx.createCanvas()); // 第一块画布就是屏幕
   const info = () => (wx.getWindowInfo ? wx.getWindowInfo() : wx.getSystemInfoSync());
   let latest = null; // 最后一次交来的那一局
@@ -111,6 +111,8 @@ export function createWechatPlatform({ friends = null } = {}) {
     } : null, // 基础库低于 2.19.0 没有这个接口，静默运行
     muteButton: true,
     friends: friends && friends(info),
+    world,
+    advice: true, // 首页写《健康游戏忠告》，微信要求
     vibrate() { wx.vibrateShort?.({ type: 'light', fail() {} }); },
     load() { try { return wx.getStorageSync(KEY) || null; } catch { return null; } },
     save(data) { wx.setStorage({ key: KEY, data, fail() {} }); },

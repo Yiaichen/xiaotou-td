@@ -1,17 +1,19 @@
 <!doctype html>
 <!-- 用假的 wx 跑微信包，并把 document、window 等全部遮掉，确认包里没有依赖网页接口。不代替微信开发者工具和真机。
      ?gl=1 模拟只有旧版 WebGL 的手机，?menu=0 模拟拿不到胶囊按钮位置。
-     ?friends=deny 拒绝好友授权（在“设置”里改成允许），?friends=undeclared 后台没声明隐私，?friends=empty 没有好友；?sdk=3.0.0 老版本微信，主屏读不到像素。 -->
+     ?friends=deny 拒绝好友授权（在“设置”里改成允许），?friends=undeclared 后台没声明隐私，?friends=empty 没有好友；?sdk=3.0.0 老版本微信，主屏读不到像素。
+     ?world=1 跑带全服榜的包，云端是假的、云函数是真的；加 &net=0 断网，&privacy=deny 不同意隐私指引。昵称里有“坏”或“加微信”会被拦下。 -->
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>微信包自检</title>
 <style>html,body{margin:0;background:#222;overflow:hidden}#phone{position:relative;width:375px;height:812px;margin:0 auto}
-#phone canvas{width:375px;height:812px;display:block}#phone canvas.sheet{position:absolute}#pill{position:absolute;left:278px;top:48px;width:87px;height:32px;border-radius:16px;background:#000a;pointer-events:none}
+#phone canvas{width:375px;height:812px;display:block}#phone canvas.sheet{position:absolute}#keys{position:absolute;left:0;bottom:0;width:375px;height:335px;background:#d3d6dc;box-sizing:border-box;padding:8px;display:none}#keys input{width:100%;box-sizing:border-box;font-size:18px;padding:8px}#pill{position:absolute;left:278px;top:48px;width:87px;height:32px;border-radius:16px;background:#000a;pointer-events:none}
 #pad{position:absolute;left:240px;top:50px;width:28px;height:28px;border-radius:14px;background:#000a;pointer-events:none}</style>
 </head>
-<body><div id="phone"><div id="pill"></div><div id="pad"></div></div>
+<body><div id="phone"><div id="pill"></div><div id="pad"></div><div id="keys"><input></div></div>
+<script src="sim-cloud.js"></script>
 <script>
 const phone = document.getElementById('phone');
 const calls = window.wxCalls = {};
@@ -75,12 +77,27 @@ const real = {
   setStorageSync: (k, v) => sessionStorage.setItem(k, JSON.stringify(v)), removeStorageSync: (k) => sessionStorage.removeItem(k),
   setStorage: ({ key, data, complete }) => setTimeout(() => { sessionStorage.setItem(key, JSON.stringify(data)); complete?.(); }, 20),
 };
+// 云开发和手机键盘
+const world = query.get('world') === '1';
+const keys = document.getElementById('keys');
+const field = keys.firstChild;
+const heard = {};
+const shut = () => { if (keys.style.display !== 'block') return; keys.style.display = 'none'; heard.complete?.({ value: field.value }); };
+if (world) Object.assign(real, {
+  cloud: { init() {}, callFunction: ({ data, success, fail }) => { (window.wxAsks ||= []).push(data); setTimeout(() => (query.get('net') === '0' ? fail({}) : window.simCloud(data).then((result) => success({ result }), fail)), 300); } },
+  requirePrivacyAuthorize: ({ success, fail }) => setTimeout(() => (query.get('privacy') === 'deny' ? fail({ errno: 104 }) : success({})), 50),
+  onKeyboardInput: (f) => { heard.input = f; }, onKeyboardComplete: (f) => { heard.complete = f; }, hideKeyboard: shut,
+  showKeyboard: ({ defaultValue }) => { keys.style.display = 'block'; field.value = defaultValue; field.focus(); },
+});
+field.addEventListener('input', () => heard.input?.({ value: field.value }));
+field.addEventListener('keydown', (e) => { if (e.key === 'Enter') shut(); });
+for (const type of ['pointerdown', 'pointermove', 'pointerup']) keys.addEventListener(type, (e) => e.stopPropagation());
 const wxFake = new Proxy(real, { get(t, k) { calls[k] = (calls[k] || 0) + 1; return t[k]; } });
 const send = (f) => (e) => { const r = phone.getBoundingClientRect(); f && f({ changedTouches: [{ identifier: 1, clientX: e.clientX - r.left, clientY: e.clientY - r.top }] }); };
 phone.addEventListener('pointerdown', (e) => send(touch.start)(e));
 phone.addEventListener('pointermove', (e) => { if (e.buttons) send(touch.move)(e); });
 phone.addEventListener('pointerup', (e) => send(touch.end)(e));
-Promise.all(['wechat/friends/index.js', 'wechat/game.js'].map((f) => fetch(f).then((r) => (r.ok ? r.text() : '')))).then(([friends, code]) => {
+Promise.all(['wechat/friends/index.js', world ? 'wx-world.js' : 'wechat/game.js'].map((f) => fetch(f).then((r) => (r.ok ? r.text() : '')))).then(([friends, code]) => {
   const hidden = ['window', 'document', 'navigator', 'self', 'location', 'localStorage', 'HTMLCanvasElement', 'HTMLImageElement', 'Image', 'performance', 'AudioContext', 'webkitAudioContext', 'Audio', 'fetch',
     'WebGLRenderingContext', 'WebGL2RenderingContext']; // 微信也没有这两个全局名字，Three.js 会用到
   new Function('wx', 'requestAnimationFrame', ...hidden, friends)(domainWx, (f) => requestAnimationFrame(f));

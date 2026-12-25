@@ -40,6 +40,13 @@ function readRuns(saved, records) {
   return rankRuns(Object.entries(records).filter(([, r]) => r.wave).map(([mode, r]) => ({ mode, stolen: r.stolen, wave: r.wave, won: r.wins > 0, at: 0 })));
 }
 
+// 无尽模式在每张地图上最好的一局：{ 地图: { stolen, wave } }，全服榜用。旧存档没记是哪张地图，算不进来
+const topOf = (a, b) => (!a || (b && b.stolen > a.stolen) ? b : a);
+function readBests(saved) {
+  const good = (r) => Number.isFinite(r?.stolen) && Number.isFinite(r?.wave);
+  return Object.fromEntries(Object.keys(MAPS).filter((id) => good(saved?.bests?.[id])).map((id) => [id, { stolen: saved.bests[id].stolen, wave: saved.bests[id].wave }]));
+}
+
 // 合成过的隐藏卡，图鉴里能看
 const readFound = (saved) => HIDDEN_IDS.filter((id) => Array.isArray(saved?.found) && saved.found.includes(id));
 
@@ -53,6 +60,7 @@ export function startApp(platform, { hud: firstHud, seed, map } = {}) {
   let hud = null;
   const records = readRecords(saved);
   let runs = readRuns(saved, records);
+  const bests = readBests(saved);
   let found = readFound(saved);
   let speed = saved?.speed === 2 ? 2 : 1; // 对局快慢，只有单人玩法能调
   let chart = true; // 对局里的伤害面板：每局开始都是展开的，点标题收起
@@ -60,7 +68,10 @@ export function startApp(platform, { hud: firstHud, seed, map } = {}) {
   let music = !platform.muteButton || saved?.music !== false; // 默认打开
   const audio = createAudio(platform.audio, { muted, music });
   let screen = 'menu'; // menu 选难度 | ask 开新局之前先问上一局怎么办 | play | pause | rank 排行榜 | help 玩法说明
-  let rank = null; // 排行榜：{ tab, state, from: 从哪个画面来的 }
+  let rank = null; // 排行榜：{ tab, state, from: 从哪个画面来的 }，全服榜还有 { map, board, offset, can, refused, naming }，见 hud 的 drawWorld
+  let nick = typeof saved?.nick === 'string' ? saved.nick : ''; // 全服榜上用的昵称，空的就是还没上榜
+  const asks = { sent: 0, heard: 0 }; // 问过云端几次、听到第几次的回答了，晚到的旧回答不能盖掉新的
+  const seats = {}; // 每张地图上全服第几名：{ n: 第几次问到的, rank }
   let game = demo();
   let real = false; // 正在打的是自己的一局，不是首页背后的演示
   let held = null; // 打到一半、停在首页的那一局
@@ -199,7 +210,7 @@ export function startApp(platform, { hud: firstHud, seed, map } = {}) {
     away = screen === 'pause';
   }
 
-  const remember = () => { touched = true; platform.save({ records, runs, found, speed, muted, music, guided, map: place }); };
+  const remember = () => { touched = true; platform.save({ records, runs, bests, found, speed, muted, music, guided, nick, map: place }); };
 
   // 好友榜由平台画：先要授权，再把自己的最好成绩报上去
   function showFriends() {
@@ -207,10 +218,44 @@ export function startApp(platform, { hud: firstHud, seed, map } = {}) {
     const answer = (state) => { if (rank === mine) { rank.state = state; pacer.hurry(); } };
     platform.friends.show(hud.listArea(), runs[0] || null, answer);
   }
-  function openTab(tab) {
+  // 全服榜在云端，只排无尽模式，每张地图一张榜。上过榜的，每次都带上自己各张地图最好的一局；没上过榜的只看，什么都不往外发
+  function askWorld(map, data, then) {
+    const n = ++asks.sent;
+    platform.world.ask({ map, ...data, ...((nick || data.name) && { runs: bests }) }, (r) => {
+      if (r?.ok && n > (seats[map]?.n || 0)) seats[map] = { n, rank: r.mine?.rank };
+      if (r?.ok && n > asks.heard) {
+        asks.heard = n;
+        if (r.name !== nick) { nick = r.name; remember(); }
+      }
+      then?.(r);
+      pacer.hurry();
+    });
+  }
+  function showWorld() {
+    const mine = rank;
+    askWorld(rank.map, {}, (r) => { if (rank === mine && rank.state === 'loading') Object.assign(rank, r?.ok ? { state: 'ok', board: r } : { state: 'failed' }); });
+  }
+  // 起昵称、写获奖宣言用同一个框，kind 是 name 或 words。都会给所有人看，先要同意隐私指引
+  function write(kind, text) {
+    const mine = rank;
+    platform.world.agree((yes) => {
+      if (rank !== mine) return;
+      rank.refused = !yes;
+      if (yes) { rank.naming = { kind, text, why: '', busy: false }; type(); }
+      pacer.hurry();
+    });
+  }
+  function type() {
+    const { naming } = rank;
+    const heard = (text) => { if (naming.text !== text) Object.assign(naming, { text, why: '' }); pacer.hurry(); };
+    platform.world.type(naming.text, platform.world.limit[naming.kind], heard, heard);
+  }
+  const WHY = { name: '这个昵称用不了，换一个试试', words: '这句话用不了，换一句试试', run: '先打一局无尽模式，再来上榜', rank: '现在不在前 10 名，写不了', busy: '没连上，过一会儿再试' }; // 没写成的原因
+  function openTab(tab, map = rank.map) {
     platform.friends?.hide();
-    rank = { ...rank, tab, state: 'loading' };
+    rank = { from: rank.from, tab, map, state: 'loading', can: !!bests[map] };
     if (tab === 'friends') showFriends();
+    if (tab === 'world') showWorld();
   }
 
   const ACT = {
@@ -222,8 +267,7 @@ export function startApp(platform, { hud: firstHud, seed, map } = {}) {
     },
     goon: () => carryOn(held),
     fresh() { // 不要上一局了：成绩记下来，开新的
-      const { mode, stolen, wave } = held.state;
-      log({ mode, stolen, wave, won: false });
+      log({ ...held.state, won: false });
       forget();
       open(createGame(roll(), asking, place), 'play');
       asking = null;
@@ -259,8 +303,34 @@ export function startApp(platform, { hud: firstHud, seed, map } = {}) {
     resume: () => { screen = 'play'; if (away) ready = COUNT; away = false; },
     speed: () => { speed = speed === 1 ? 2 : 1; remember(); },
     chart: ({ open }) => { chart = !open; },
-    rank: () => { rank = { from: screen }; screen = 'rank'; focus = NONE; openTab(platform.friends ? 'friends' : 'mine'); },
-    tab: ({ tab }) => { if (tab !== rank.tab) openTab(tab); },
+    rank() {
+      const ended = screen === 'play'; // 从结算画面来的
+      const endless = !!MODES[game.state.mode].endless;
+      rank = { from: screen, map: place };
+      screen = 'rank';
+      focus = NONE;
+      openTab(platform.world && (endless || !ended) ? 'world' : platform.friends ? 'friends' : 'mine');
+      if (ended && rank.tab === 'world' && !nick && rank.can) ACT.join(); // 按钮上写着“去上榜”
+    },
+    tab: ({ tab }) => { if (tab !== rank.tab || rank.state === 'failed') openTab(tab); },
+    field: ({ map }) => { if (map !== rank.map) openTab('world', map); }, // 看另一张地图的榜
+    join: () => write('name', nick), // 上榜或改名
+    speak: () => write('words', rank.board.mine.words),
+    type: () => { if (!rank.naming.busy) type(); },
+    enroll() {
+      const { naming } = rank;
+      if (naming.busy) return;
+      platform.world.hush();
+      const none = naming.kind === 'name' ? '先写一个昵称' : rank.board.mine.words ? '' : '先写一句话'; // 写过宣言的，清空就是去掉
+      if (none && !naming.text.trim()) { naming.why = none; return; }
+      Object.assign(naming, { busy: true, why: '' });
+      askWorld(rank.map, { [naming.kind]: naming.text }, (r) => {
+        if (rank?.naming !== naming) return;
+        if (r?.ok) Object.assign(rank, { state: 'ok', board: r, naming: null });
+        else Object.assign(naming, { busy: false, why: WHY[r?.reason] || WHY.busy });
+      });
+    },
+    unname: () => { platform.world.hush(); rank.naming = null; },
     grant: () => { rank.state = 'loading'; platform.friends.ask(() => { if (screen === 'rank' && rank.tab === 'friends') openTab('friends'); }); },
     back() {
       if (help) {
@@ -322,7 +392,7 @@ export function startApp(platform, { hud: firstHud, seed, map } = {}) {
     },
   };
   // 花钱的操作由游戏事件出声，这里只管点选
-  const CLICK = ['mode', 'goon', 'fresh', 'cancel', 'place', 'again', 'menu', 'quit', 'pause', 'resume', 'speed', 'chart', 'rank', 'help', 'page', 'look', 'book', 'tab', 'grant', 'back', 'sound', 'music', 'card', 'tag', 'special', 'odds'];
+  const CLICK = ['mode', 'goon', 'fresh', 'cancel', 'place', 'again', 'menu', 'quit', 'pause', 'resume', 'speed', 'chart', 'rank', 'help', 'page', 'look', 'book', 'tab', 'field', 'grant', 'join', 'speak', 'type', 'enroll', 'unname', 'back', 'sound', 'music', 'card', 'tag', 'special', 'odds'];
   function tap(point) {
     const hit = hud.pick(point, game.state, screen, focus, rank, help);
     if (screen === 'play') message = null;
@@ -420,18 +490,23 @@ export function startApp(platform, { hud: firstHud, seed, map } = {}) {
   }
 
   function finish() {
-    const { stolen, wave, phase, mode } = game.state;
+    const { stolen, wave, phase, mode, map } = game.state;
     const best = records[mode];
     record = stolen > best.stolen;
     far = !!MODES[mode].endless && wave > best.wave;
-    log({ mode, stolen, wave, won: phase === 'won' });
+    log({ mode, stolen, wave, map, won: phase === 'won' });
     forget();
+    delete seats[map];
+    if (platform.world && nick && MODES[mode].endless) askWorld(map, {}); // 上过榜的，成绩自动报上去
   }
-  function log({ mode, stolen, wave, won }) { // 记进纪录和排行榜
+  // 无尽模式的结算画面上，排行榜按钮写什么
+  const seatWord = () => { const { mode, map } = game.state; return !platform.world || !MODES[mode].endless ? undefined : seats[map]?.rank ? `第 ${seats[map].rank} 名` : !nick && bests[map] ? '去上榜' : undefined; };
+  function log({ mode, stolen, wave, map, won }) { // 记进纪录和排行榜
     const best = records[mode];
     best.stolen = Math.max(best.stolen, stolen);
     best.wave = Math.max(best.wave, wave);
     if (won) best.wins += 1;
+    if (MODES[mode].endless && wave) bests[map] = topOf(bests[map], { stolen, wave });
     const run = { mode, stolen, wave, won, at: Date.now() };
     runs = rankRuns([...runs, run]);
     if (runs[0] === run) platform.friends?.report(run);
@@ -477,7 +552,7 @@ export function startApp(platform, { hud: firstHud, seed, map } = {}) {
       if (marked) keep(); // 每波开始存一次，万一闪退，最多退回这一波的开头
       if (drag && game.state.phase !== 'play') { drag = null; down = null; focus = NONE; } // 拖到一半出宝箱或打完了
       if (screen === 'play' && !counting) coach();
-      hud.draw(game, { screen, focus, drag, grow, clock, message: message || (counting ? null : tip), dealt: clock - dealtAt, banner, records, runs, rank, help, speed, muted, music, chart, reveal, record, far, leaving, known: found, half: held && held.state, asking, away, ready });
+      hud.draw(game, { screen, focus, drag, grow, clock, message: message || (counting ? null : tip), dealt: clock - dealtAt, banner, records, runs, rank, help, speed, muted, music, chart, reveal, record, far, leaving, known: found, half: held && held.state, asking, away, ready, seat: seatWord() });
       scene.render(game.state, counting ? dt : step, hud.aim?.(game, focus) || focus);
       prepareAhead(screen === 'play' && game.state.phase === 'play' ? 3 : 18);
     }
@@ -496,6 +571,7 @@ export function startApp(platform, { hud: firstHud, seed, map } = {}) {
     const swipe = gone > TAP_SLOP;
     if (type === 'move') {
       if (screen === 'rank' && rank.tab === 'friends') { platform.friends.scroll(down.lastY - y); down.lastY = y; }
+      if (screen === 'rank' && rank.board && !rank.naming) { rank.offset = hud.slide(rank, down.lastY - y); down.lastY = y; }
       if (drag || (down.card !== null && swipe) || (down.unit !== null && gone > HAUL_SLOP)) dragTo(x, y);
     }
     if (type === 'up') {
@@ -518,6 +594,7 @@ export function startApp(platform, { hud: firstHud, seed, map } = {}) {
       Object.assign(mine, { stolen: Math.max(mine.stolen, r.stolen), wave: Math.max(mine.wave, r.wave), wins: mine.wins + r.wins });
     }
     runs = rankRuns([...runs, ...readRuns(late, theirs)]);
+    for (const [id, r] of Object.entries(readBests(late))) bests[id] = topOf(bests[id], r);
     found = HIDDEN_IDS.filter((id) => found.includes(id) || readFound(late).includes(id));
     if (touched) { remember(); return; }
     speed = late?.speed === 2 ? 2 : 1;

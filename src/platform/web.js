@@ -32,7 +32,8 @@ export function createWebPlatform(canvas) {
       },
     },
     muteButton: true,
-    friends: null, // 好友排行榜，要平台有好友关系才能做，字段见 wechat.js。没有就只显示自己的战绩
+    friends: null, // 好友排行榜，要平台有好友关系才能做，字段见 wechat.js
+    world: null, // 全服排行榜，要有云端，字段见 wechat-board.js。两个榜都没有就只显示自己的战绩
     load() { try { return JSON.parse(localStorage.getItem(KEY)); } catch { return null; } },
     save(data) { try { localStorage.setItem(KEY, JSON.stringify(data)); } catch { /* 存不了就只留在本局 */ } },
     // 打到一半的一局，一段文字；null 是不要了。now：马上要切走，必须当场写完。没有这两个就不做存档续玩（抖音）

@@ -639,6 +639,76 @@ test('排行榜：有好友榜的平台分两页，没有的只显示自己的�
   }
 });
 
+test('全服榜：榜单、自己那一条、起昵称的框，都在屏幕里、互不压着', () => {
+  const list = Array.from({ length: 50 }, (_, i) => ({ name: '一二三四五六七八', stolen: 9999999 - i, wave: 137, me: false, ...(i < 10 && { words: '一二三四五六七八九十' }) }));
+  const mine = { ...list[20], name: '自己的名字八个字', rank: 12345 };
+  const winner = { ...list[2], rank: 3 };
+  for (const [w, h, right] of SCREENS) for (const friends of [null, {}]) {
+    const t = fakeScreen([w, h], { title: '小偷塔防', muteButton: true, friends, world: { limit: { name: 8, words: 10 } }, safeArea: () => ({ top: 20, bottom: 8, topRight: right ?? w - 8 }) }, createHud);
+    const game = createGame(1);
+    const rank = (more) => ({ tab: 'world', map: 'snow', state: 'ok', from: 'menu', can: true, board: { list, mine }, ...more });
+    const words = (r) => t.draw(game, { screen: 'rank', rank: r, runs: [] });
+    const shown = words(rank());
+    for (const s of ['无尽全服榜', '我的战绩', ...Object.values(MAPS).map((m) => m.name), '改名', '12345', '9999999', '第 137 波', '“一二三四五六七八九十”']) assert.ok(shown.some((o) => o.s === s), `${w}x${h} ${s}`);
+    assert.equal(shown.some((o) => o.s === '好友榜'), !!friends);
+    const boxes = (r) => { const at = areas(t, game, ['tab', 'field', 'join', 'back'], 'rank', NONE, r); assert.ok(at.tab.b < at.field.t && at.field.b < at.join.t && at.join.b < at.back.t && at.field.b - at.field.t >= 32 * t.k, `${w}x${h}`); return at; };
+    boxes(rank());
+    const join = boxes(rank({ board: { list, mine: null } })).join;
+    assert.ok(join.r - join.l > w * 0.8, '还没上榜，按钮要大');
+    assert.ok(words(rank({ board: { list: [], mine: null } })).some((o) => o.s.includes('还没有人上榜')));
+    assert.ok(words(rank({ board: { list, mine: null }, can: false })).some((o) => o.s.includes('打一局无尽模式，就能上榜')));
+    assert.equal(area(t, game, 'join', 'rank', NONE, rank({ board: { list, mine: null }, can: false })), null);
+    assert.equal(area(t, game, 'join', 'rank', NONE, rank({ state: 'loading', board: undefined })), null);
+    assert.ok(words(rank({ state: 'failed', board: undefined })).some((o) => o.s === '再试一次'));
+    const top = rank({ board: { list, mine: winner } });
+    assert.ok(words(top).some((o) => o.s === '改获奖宣言'));
+    assert.ok(words(rank({ board: { list, mine: { ...winner, words: '' } } })).some((o) => o.s === '写获奖宣言'));
+    const feet = areas(t, game, ['join', 'back', 'speak'], 'rank', NONE, top);
+    assert.ok(feet.back.r < feet.speak.l && feet.join.b < feet.speak.t && feet.speak.b < h);
+    assert.equal(area(t, game, 'speak', 'rank', NONE, rank()), null);
+    const speech = words({ ...top, naming: { kind: 'words', text: '一二三四五六七八九十', why: '这句话用不了，换一句试试', busy: false } });
+    for (const s of ['写获奖宣言', '一二三四五六七八九十', '这句话用不了，换一句试试']) assert.ok(speech.some((o) => o.s === s), s);
+    for (const o of [...shown, ...speech]) if (o.s.length > 12) assert.ok(wide(o) < 720, o.s);
+    const naming = rank({ naming: { kind: 'name', text: '一二三四五六七八', why: '这个昵称用不了，换一个试试', busy: false } });
+    const box = words(naming);
+    for (const s of ['起个昵称', '一二三四五六七八', '这个昵称用不了，换一个试试', '就用它']) assert.ok(box.some((o) => o.s === s), s);
+    const at = areas(t, game, ['type', 'enroll', 'unname'], 'rank', NONE, naming);
+    assert.ok(at.type.b < at.enroll.t && at.unname.r < at.enroll.l);
+    if (h / w > 1.6) assert.ok(at.enroll.b < h * 0.55, `${w}x${h} 键盘会挡住按钮：${at.enroll.b}`);
+    for (const kind of ['tab', 'join', 'back']) assert.equal(area(t, game, kind, 'rank', NONE, naming), null, '框开着时，后面的点不到');
+  }
+});
+
+test('结算画面：排行榜按钮能写“去上榜”和第几名，字不出按钮', () => {
+  for (const [w, h, right] of SCREENS) for (const seat of [undefined, '去上榜', '第 3 名', '第 123456 名']) {
+    const t = setup([w, h], right);
+    const game = createGame(1);
+    game.state.phase = 'won';
+    const word = t.draw(game, { seat }).find((o) => o.s === (seat || '排行榜'));
+    assert.ok(word, `${seat}`);
+    const at = area(t, game, 'rank', 'play', NONE);
+    assert.ok(word.x + wide(word) <= at.r / t.k + 4 && word.x > at.l / t.k + 20, `${w}x${h} ${seat}：${word.x} 到 ${word.x + wide(word)}，按钮 ${at.l / t.k} 到 ${at.r / t.k}`);
+  }
+});
+
+test('微信首页写着《健康游戏忠告》全文，不压到难度牌子，也不出屏幕', () => {
+  const full = '抵制不良游戏，拒绝盗版游戏。注意自我保护，谨防受骗上当。适度游戏益脑，沉迷游戏伤身。合理安排时间，享受健康生活。';
+  for (const [w, h, right] of SCREENS) {
+    const make = (advice) => fakeScreen([w, h], { title: '小偷塔防', muteButton: true, friends: null, advice, safeArea: () => ({ top: 20, bottom: 8, topRight: right ?? w - 8 }), saveRun() {} }, createHud);
+    const t = make(true);
+    const game = createGame(1);
+    const half = { mode: 'hell', wave: 137, stolen: 1234567 };
+    const home = t.draw(game, { screen: 'menu', half });
+    const lines = home.filter((o) => full.includes(o.s) && o.s.length > 10);
+    assert.equal(lines.map((o) => o.s).join(''), full);
+    const { goon, mode } = areas(t, game, ['goon', 'mode'], 'menu', NONE);
+    for (const o of lines) assert.ok(o.y - o.size / 2 > mode.b / t.k && o.y + o.size / 2 < h / t.k - 8 / t.k + 2 && wide(o) < 700, `${w}x${h} ${o.y}`);
+    const slogan = home.find((o) => o.s === '智取怪物金币，守住宝库');
+    assert.ok(slogan.y * t.k < goon.t - 4, `${w}x${h} 标题 ${slogan.y * t.k} 和“继续上一局” ${goon.t}`);
+    assert.ok(!make(undefined).draw(game, { screen: 'menu' }).some((o) => o.s === lines[0].s));
+  }
+});
+
 test('出卡概率取整后正好加到 100%，每一项最多差 1 个点', () => {
   const game = createGame(1);
   for (let wave = 0; wave <= 30; wave++) for (let bought = 0; bought <= 12; bought++) for (const relics of [{}, { luck: 1 }]) {

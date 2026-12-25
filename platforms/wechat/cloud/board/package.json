@@ -1,0 +1,9 @@
+{
+  "name": "board",
+  "version": "1.0.0",
+  "description": "全服排行榜",
+  "main": "index.js",
+  "dependencies": {
+    "wx-server-sdk": "5.0.1-beta.2"
+  }
+}
