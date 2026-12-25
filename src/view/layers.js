@@ -61,6 +61,7 @@ export function createLayers(platform, scene) {
       l.view.changed();
     },
     put, move, clear, toDesign,
+    sharp: () => dots,
     keyOf: (name) => list[name].key,
     rectOf: (name) => list[name].rect,
     spot: (x, y, z) => toDesign(scene.project(x, y, z)), // 世界坐标落在界面的哪里

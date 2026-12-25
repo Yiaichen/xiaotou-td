@@ -40,8 +40,8 @@ function readRuns(saved, records) {
   return rankRuns(Object.entries(records).filter(([, r]) => r.wave).map(([mode, r]) => ({ mode, stolen: r.stolen, wave: r.wave, won: r.wins > 0, at: 0 })));
 }
 
-// 无尽模式在每张地图上最好的一局：{ 地图: { stolen, wave } }，全服榜用。旧存档没记是哪张地图，算不进来
-const topOf = (a, b) => (!a || (b && b.stolen > a.stolen) ? b : a);
+// 无尽模式在每张地图上最好的一局：{ 地图: { stolen, wave } }，全服榜用，和云端一样先比波数再比金币。旧存档没记是哪张地图，算不进来
+const topOf = (a, b) => (!a || (b && (b.wave - a.wave || b.stolen - a.stolen) > 0) ? b : a);
 function readBests(saved) {
   const good = (r) => Number.isFinite(r?.stolen) && Number.isFinite(r?.wave);
   return Object.fromEntries(Object.keys(MAPS).filter((id) => good(saved?.bests?.[id])).map((id) => [id, { stolen: saved.bests[id].stolen, wave: saved.bests[id].wave }]));
@@ -513,9 +513,9 @@ export function startApp(platform, { hud: firstHud, seed, map } = {}) {
     remember();
   }
 
-  // 真正在打的时候全速画；选难度、开宝箱、结算慢一些；暂停时画面不动，更慢。静止的画面少画，手机就不烫
+  // 真正在打的时候全速画；选难度、开宝箱、结算慢一些；暂停时画面不动，更慢。静止的画面少画，手机就不烫。榜单上有流光扫过的那两秒除外
   const still = () => ['pause', 'rank', 'help', 'ask'].includes(screen); // 对局停着
-  const paceOf = () => (still() ? 'still' : screen === 'menu' || (game.state.phase !== 'play' && reveal >= 1) ? 'calm' : 'full');
+  const paceOf = () => (still() ? (screen === 'rank' && hud.shining?.() ? 'calm' : 'still') : screen === 'menu' || (game.state.phase !== 'play' && reveal >= 1) ? 'calm' : 'full');
   function frame(now) {
     if (!pacer.due(now, paceOf())) { platform.requestFrame(frame); return; }
     const dt = lastFrame ? Math.min(0.1, (now - lastFrame) / 1000) : 0;

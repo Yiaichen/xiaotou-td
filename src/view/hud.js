@@ -12,7 +12,8 @@ import { W, createLayers } from './layers.js';
 import { font } from './font.js';
 import { CARD_BG, SHADE, createPen, inside, middle, pop } from './pen.js';
 import { unitScale } from './portraits.js';
-import { PITCH, drawRows, scrollLimit } from './ranklist.js';
+import { PITCH, drawRows, placeRows, scrollLimit } from './ranklist.js';
+import { createPlates, drawSweep, drawTwinkle } from './podium.js';
 import { GROUPS, HIDDEN_NOTE, HOW, PAGES, SPECIAL_NOTE, SYNERGY_NOTE, growNote, helpLayout, membersOf } from './help.js';
 
 const RANKS = ['white', 'blue', 'gold', 'red'];
@@ -23,6 +24,8 @@ const CALL = 6; // 加人口、刷新该点了的时候，跳几秒
 const TOAST = { w: 680, h: 124 }; // 地图中间的提示
 const GHOST = 150; // 拖卡时跟着手指的头像
 const COUNT = 240; // 倒数的数字占多大
+const SPARKS = [[92, 0.24, 0.08, 20], [-34, 0.2, 0.55, 17], [40, 0.74, 0.02, 13], [-190, 0.72, 0.42, 14]]; // 流光经过时的星光：[离左边多远（负数从右边量）, 高度的几成, 什么时候开始, 多大]
+const SHINE = { every: 5, one: 0.75, h: 190 }; // 全服榜前三名的流光：几秒来一轮、扫过一行多久、一行最多多高
 const TALL = 40; // 隐藏卡有两个技能，说明板往上多出来这么高
 const UNKNOWN = '？？？'; // 还没合成过的隐藏卡
 const EVERY = RULES.moveEvery % 60 ? `${RULES.moveEvery}秒` : `${RULES.moveEvery / 60}分钟`; // 多久能移动一次
@@ -81,11 +84,15 @@ export function createHud(platform, scene) {
   let bubble = null; // 单位头顶的按钮：{ up, move, sell }。满级的红卡 up 是“融合”，隐藏卡 up 只写成长了多少
   let found = []; // 合成过的隐藏卡
   let waiting = false; // 首页上有没有“继续上一局”
+  const plates = createPlates((w, h) => platform.createCanvas(w, h), platform.freeCanvas); // 全服榜前三名的底，画好存着
+  const plateAt = (...at) => plates.draw(layers.sharp(), ...at);
+  let glowing = false; // 全服榜的流光正在扫
   let lit = {}; // 加人口、刷新各从什么时候开始亮的
   let damage = { of: null, at: 0, rows: [], tap: null }; // 伤害面板：哪一局的、多久没更新、内容、点哪里收起
 
   function resize(size) {
     limits = {};
+    plates.clear();
     const safe = platform.safeArea();
     ({ k, H, screen: page } = layers.setup(size, safe));
     const top = safe.top / k + 8;
@@ -157,6 +164,7 @@ export function createHud(platform, scene) {
     layers.add('bubble', { x: 0, y: 0, w: BUBBLE.w * 3 + BUBBLE.gap * 2 + 24, h: BUBBLE.h + 36 });
     layers.add('ghost', { x: 0, y: 0, w: GHOST, h: GHOST });
     layers.add('stage', page);
+    if (platform.world) layers.add('shine', { x: layout.crowd.x, y: 0, w: layout.crowd.w, h: SHINE.h });
     return {
       left: Math.max(2, (safe.left || 0) - 12), right: size.w - Math.max(2, (safe.right || 0) - 12), top: (field + 2) * k, bottom: (toolsY - 12) * k,
       chests: [0, 1, 2].map((i) => layers.toScreen(relicX(i))),
@@ -969,6 +977,7 @@ export function createHud(platform, scene) {
   const TAB = { world: '无尽全服榜', friends: '好友榜', mine: '我的战绩' };
   const feat = (o) => [MODES[o.mode]?.name, o.won && !MODES[o.mode]?.endless ? '通关' : `第 ${o.wave} 波`];
   const winner = (rank) => rank?.tab === 'world' && rank.state === 'ok' && rank.board.mine?.words !== undefined; // 在前 10 名里，能写获奖宣言
+  const worldRows = ({ list }) => list.map((o, i) => ({ name: o.name, score: o.stolen, note: `${o.stolen} 金币`, wave: o.wave, me: o.me, rank: o.rank ?? i + 1, say: o.words, grand: true }));
   // 全服榜。map：哪张地图的榜；board：云端给的 { list, mine }；can：在这张地图上有成绩可以上榜；refused：没同意隐私指引
   function drawWorld({ map, state, board, offset = 0, can, refused }) {
     const { crowd, own, rename } = layout;
@@ -981,16 +990,15 @@ export function createHud(platform, scene) {
     lines.forEach((line, i) => text(line, W / 2, crowd.y + 90 + i * 48, 32, '#cfc4e6'));
     if (state === 'failed') { panel(layout.grant, ['#ffc84a', '#e08a1a'], '#fff0b0', 22, 4); text('再试一次', ...middle(layout.grant), 36, '#4a2805'); }
     if (state !== 'ok') return;
-    const row = (o) => ({ name: o.name, score: o.stolen, note: `第 ${o.wave} 波`, me: o.me, rank: o.rank, say: o.words });
     g.save();
-    g.beginPath(); g.rect(crowd.x, crowd.y, crowd.w, crowd.h); g.clip();
+    g.beginPath(); g.rect(crowd.x - 8, crowd.y - 6, crowd.w + 16, crowd.h + 6); g.clip(); // 前三名的光会散到外面一点
     g.translate(crowd.x, crowd.y);
-    drawRows(g, board.list.map(row), { width: crowd.w, height: crowd.h, offset });
+    drawRows(g, worldRows(board), { width: crowd.w, height: crowd.h, offset, plate: plateAt });
     g.restore();
     if (board.mine) {
       g.save();
       g.translate(own.x, own.y);
-      drawRows(g, [row({ ...board.mine, me: true, words: '' })], { width: own.w - rename.w - 10, height: own.h });
+      drawRows(g, worldRows({ list: [{ ...board.mine, me: true, words: '' }] }), { width: own.w - rename.w - 10, height: own.h, tall: false, plate: plateAt });
       g.restore();
       plate(rename, 'rgba(255,255,255,0.14)', 20);
       text('改名', ...middle(rename), 32, '#efe8ff');
@@ -998,6 +1006,26 @@ export function createHud(platform, scene) {
       panel(own, ['#ffc84a', '#e08a1a'], '#fff0b0', 22, 4);
       text(refused ? '同意隐私指引后才能上榜，点这里再试' : '起个昵称，登上全服榜', ...middle(own), refused ? 32 : 38, '#4a2805');
     } else { plate(own, 'rgba(255,255,255,0.09)', 20); text('在这张地图打一局无尽模式，就能上榜', ...middle(own), 32, '#cfc4e6'); }
+  }
+  // 流光单独一层，一次只扫一行，所以每帧只传这一行大小的图。后一行接着前一行，扫完三行歇一会儿
+  function shine(rank, clock) {
+    const past = clock % SHINE.every;
+    const turn = Math.floor(past / SHINE.one);
+    const at = rank && placeRows(worldRows(rank.board).slice(0, 3), { offset: rank.offset })[turn];
+    const { crowd } = layout;
+    glowing = !!at && at.y < crowd.h && at.y + at.h > 0;
+    if (!glowing) { paint('shine', null); return; }
+    const part = (past % SHINE.one) / SHINE.one;
+    paint('shine', JSON.stringify([turn, part, at.y]), () => {
+      const top = Math.max(0, at.y); // 滚出去的部分不画
+      g.beginPath(); g.rect(crowd.x, crowd.y + top, crowd.w, Math.min(crowd.h, at.y + at.h) - top); g.clip();
+      g.translate(crowd.x, crowd.y + at.y);
+      drawSweep(g, crowd.w, at.h, part);
+      for (const [x, y, from, size] of SPARKS.slice(0, turn ? 2 : 4)) { // 光扫到哪，哪里闪一下
+        const grown = Math.sin(Math.PI * Math.max(0, Math.min(1, (part - from) / 0.45)));
+        if (grown > 0.02) drawTwinkle(g, x < 0 ? crowd.w + x : x, at.h * y, size * grown);
+      }
+    }, { y: crowd.y + at.y });
   }
   const PAPER = { name: ['起个昵称', '会和成绩一起给所有玩家看'], words: ['写获奖宣言', '前 10 名专属，所有玩家都能看到'] };
   // 起昵称、写获奖宣言。naming：{ kind: name | words, text, why: 没成功的原因, busy: 正在检查 }
@@ -1395,6 +1423,7 @@ export function createHud(platform, scene) {
         else if (over) drawEnd(game, records[s.mode], reveal, record, far, seat);
         else { if (relic) drawRelics(s); if (screen === 'pause') drawPause(s, muted, music, leaving, away); }
       });
+      if (platform.world) shine(screen === 'rank' && !rank.naming && rank.tab === 'world' && rank.state === 'ok' ? rank : null, clock);
       if (layout.count) {
         const n = live && !relic ? Math.ceil(ready) : 0;
         const under = n && spot(0, 0, MAPS[s.map].talk).y + TOAST.h / 2 + 14; // 让开中间的提示条
@@ -1404,12 +1433,13 @@ export function createHud(platform, scene) {
       }
       scene.label(live && !relic ? unitLabels(game, focus) : []);
     },
-    dispose: () => layers.clear(),
+    shining: () => glowing, // 流光正在扫，这时画面要跟得上
+    dispose() { layers.clear(); plates.clear(); },
     aim: (game, focus) => (inline && game.state.phase === 'relic' ? { ...focus, pad: null, card: null } : focus), // 开宝箱时没有压暗，射程圈先收起来
     // 好友榜画在屏幕的哪一块（逻辑像素），scale 是设计尺寸到逻辑像素的倍数
     listArea: () => ({ x: layout.list.x * k, y: layout.list.y * k, w: layout.list.w * k, h: layout.list.h * k, scale: k }),
     // 全服榜往上推 dy（逻辑像素）以后，滚到哪里
-    slide: ({ board, offset = 0 }, dy) => Math.max(0, Math.min(scrollLimit(board.list.length, layout.crowd.h, board.list.filter((o) => o.words).length), offset + dy / k)),
+    slide: ({ board, offset = 0 }, dy) => Math.max(0, Math.min(scrollLimit(worldRows(board), layout.crowd.h), offset + dy / k)),
     // 离手指最近的石台，太远就是 null
     padAt(point, state, reach = 76) {
       const { x, y } = toDesign(point);

@@ -10,11 +10,11 @@ const createBoard = createRequire(import.meta.url)('../platforms/wechat/cloud/bo
 const HAS = { runs: [{ mode: 'hell', stolen: 4200, wave: 15, won: false, at: 1 }], records: { hell: { stolen: 4200, wave: 15, wins: 0 } }, bests: { forest: { stolen: 4200, wave: 15 }, snow: { stolen: 700, wave: 6 } }, guided: true };
 
 // 一部连着云端的手机。net：false 是断网；hold：给个数组就先扣着云端的回答；consent：同不同意隐私指引
-// others：第一张地图榜上的其他人 [昵称, 金币, 宣言]
+// others：第一张地图榜上的其他人 [昵称, 金币, 宣言]，和自己一样都打到第 15 波，比的是金币
 function online(saved = HAS, { others = [], check } = {}) {
   const cloud = createFakeCloud({ check });
   const main = createBoard(cloud.cloud);
-  others.forEach(([name, stolen, words = ''], i) => cloud.docs.set(`o${i}`, { _id: `o${i}`, player: `o${i}`, map: 'forest', name, stolen, wave: 9, words, at: i }));
+  others.forEach(([name, stolen, words = ''], i) => cloud.docs.set(`o${i}`, { _id: `o${i}`, player: `o${i}`, map: 'forest', name, stolen, wave: 15, words, at: i }));
   const box = { cloud, net: true, consent: true, agreed: 0, asked: [], hold: null, keys: null };
   const world = {
     limit: { name: 8, words: 10 },
@@ -119,9 +119,14 @@ test('打完一局无尽模式：上过榜的自动报成绩，按钮写第几�
   await old.press('enroll');
   await old.press('back');
   const before = old.asked.length;
-  await old.play('hell', { wave: 12, stolen: 7000 });
+  await old.play('hell', { wave: 15, stolen: 7000 });
   assert.equal(old.asked.length, before + 1);
   assert.deepEqual([old.phone.ui.seat, old.cloud.docs.get([...old.cloud.docs.keys()].find((k) => k.endsWith('-forest'))).stolen], ['第 2 名', 7000]);
+  await old.play('hell', { wave: 14, stolen: 99999 });
+  assert.equal(old.phone.ui.seat, '第 2 名', '金币更多但没打得更远，名次不变');
+  await old.play('hell', { wave: 16, stolen: 100 });
+  assert.equal(old.phone.ui.seat, '第 1 名', '打得更远，金币少也在前面');
+  assert.deepEqual(old.phone.saved.bests.forest, { stolen: 100, wave: 16 });
   await old.play('hell', { wave: 12, stolen: 9000 }, 'snow');
   assert.equal(old.phone.ui.seat, '第 1 名', '换一张地图，是那张地图的名次');
   await old.press('rank');

@@ -100,7 +100,7 @@ const HEAR = {
   },
   scroll(m) {
     if (!view || !rows) return;
-    offset = Math.max(0, Math.min(scrollLimit(rows.length, view.height), offset + m.by));
+    offset = Math.max(0, Math.min(scrollLimit(rows, view.height), offset + m.by));
     paint();
   },
   hide() { view = null; },

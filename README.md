@@ -84,7 +84,7 @@ AppSecret 和代码上传密钥不要放进这个目录，也不要写进代码�
 | 单位、怪物的模型 | `src/view/models/` |
 | 攻击和技能特效 | `src/view/fx.js`，隐藏卡的在 `src/view/fx-hidden.js` |
 | 抖音信息流里的画面和玩法 | `src/scenes/feed.js` |
-| 界面 | `src/view/hud.js`，榜单里一行的样子在 `src/view/ranklist.js` |
+| 界面 | `src/view/hud.js`，榜单里一行的样子在 `src/view/ranklist.js`，全服榜前三名的底纹、奖牌和流光在 `src/view/podium.js` |
 | 结算称号的名字、金币门槛和颜色（`TITLES`） | `src/core/config.js` |
 | 玩法说明里的文字 | `src/view/help.js` |
 | 微信好友榜 | `src/platform/wechat-friends.js` |

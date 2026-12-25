@@ -1,4 +1,4 @@
-// 全服排行榜：只排无尽模式，每张地图一张榜。每个玩家在每张榜上只留最好的一局，按偷到的金币排。
+// 全服排行榜：只排无尽模式，每张地图一张榜。每个玩家在每张榜上只留最好的一局：先比打到第几波，一样再比偷到的金币。
 // 游戏传来 { map: 看哪张地图的榜, name: 想用的昵称, words: 想写的获奖宣言, runs: { 地图: { stolen, wave } } 自己在各张地图上最好的一局 }，
 // 除了 map 都可以没有。先存，再把这张榜给回去。
 const { createHash } = require('crypto');
@@ -10,7 +10,7 @@ const LONG = 8; // 昵称最多几个字
 const PODIUM = 10; // 前几名能写获奖宣言
 const SPEECH = 10; // 获奖宣言最多几个字
 const FAR = 999; // 最多认到第几波
-const RICH = 20000; // 平均每波最多偷这么多金币。自动玩家最好的成绩约 5500，超过这个数的一定是改出来的
+const RICH = 100000; // 平均每波最多偷这么多金币，超过的一定是改出来的。真人打到 195 波时平均 9213，越往后越多，所以留得宽
 const noList = (e) => e.errCode === -502005 || /collection.*not.*exist/i.test(e.message || e.errMsg); // 集合还没建
 
 // 去掉看不见的字符和叠在字上的符号，多个空格算一个
@@ -18,6 +18,8 @@ const tidy = (words) => String(words).replace(/[\p{Cc}\p{Cf}\p{Co}\p{Cn}\p{Cs}\p
 const size = (words) => [...words].length;
 const whole = (v, least, most) => Number.isInteger(v) && v >= least && v <= most;
 const fair = (r) => !!r && whole(r.wave, 1, FAR) && whole(r.stolen, 0, r.wave * RICH);
+// 排名次：波数多的在前，再比金币，都一样时先到的在前
+const byRank = (a, b) => b.wave - a.wave || b.stolen - a.stolen || a.at - b.at;
 const row = ({ player, map, name, words, stolen, wave, at }) => ({ player, map, name, words: words || '', stolen, wave, at });
 // 给手机看的样子。前几名才带上宣言，掉出去就不显示，回来了还在
 const show = ({ name, stolen, wave, words }, rank) => ({ name, stolen, wave, ...(rank <= PODIUM && { words: words || '' }) });
@@ -46,6 +48,16 @@ module.exports = (cloud, { checker = cloud, idOf = scramble } = {}) => {
     return null;
   }
 
+  // 一张榜的前几名。云端收到几个排序条件时不按写的先后来（实测按字段名的字母顺序），所以每次只给一个，剩下的自己排
+  async function leaders(map) {
+    const { data } = await ours({ map }).orderBy('wave', 'desc').limit(TOP).get();
+    if (data.length < TOP) return data.sort(byRank);
+    // 人多时，最后那一波的人可能没取全，把这一波里金币最多的补上
+    const edge = Math.min(...data.map((o) => o.wave));
+    const tied = await ours({ map, wave: edge }).orderBy('stolen', 'desc').limit(TOP).get();
+    return [...data.filter((o) => o.wave > edge), ...tied.data].sort(byRank).slice(0, TOP);
+  }
+
   async function answer(openid, { map, name, words, runs }) {
     if (!MAPS.includes(map)) return { ok: false, reason: 'run' };
     const player = idOf(openid);
@@ -69,16 +81,17 @@ module.exports = (cloud, { checker = cloud, idOf = scramble } = {}) => {
     if (nick) await Promise.all(MAPS.map((m) => {
       const was = mine[m];
       const run = ran(m);
-      const better = run && (!was || run.stolen > was.stolen) ? { stolen: run.stolen, wave: run.wave, at: Date.now() } : null;
+      const better = run && (!was || byRank({ ...run, at: 0 }, { ...was, at: 0 }) < 0) ? { stolen: run.stolen, wave: run.wave, at: Date.now() } : null;
       return better || (was && was.name !== nick) ? save(row({ ...was, player, map: m, name: nick, ...better })) : null;
     }));
 
-    const { data } = await ours({ map }).orderBy('stolen', 'desc').orderBy('at', 'asc').limit(TOP).get();
+    const data = await leaders(map);
     const me = mine[map];
     let rank = data.findIndex((o) => o.player === player) + 1;
     if (me && !rank) { // 没进前几名：数一数前面有几个人
-      const ahead = await Promise.all([ours({ map, stolen: _.gt(me.stolen) }).count(), ours({ map, stolen: me.stolen, at: _.lt(me.at) }).count()]);
-      rank = ahead[0].total + ahead[1].total + 1;
+      const { wave, stolen, at } = me;
+      const ahead = await Promise.all([{ wave: _.gt(wave) }, { wave, stolen: _.gt(stolen) }, { wave, stolen, at: _.lt(at) }].map((more) => ours({ map, ...more }).count()));
+      rank = ahead.reduce((sum, { total }) => sum + total, 1);
     }
     if (words !== undefined) {
       const clean = tidy(words);

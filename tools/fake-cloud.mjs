@@ -15,7 +15,9 @@ export function createFakeCloud({ check = () => 'pass', general = check, made = 
     async get() {
       missing();
       const list = [...box.docs.values()].filter((d) => fits(d, want));
-      list.sort((a, b) => { for (const [key, way] of orders) if (a[key] !== b[key]) return (a[key] < b[key] ? -1 : 1) * way; return 0; });
+      // 真的云端（PostgreSQL 环境）收到几个排序条件时，按字段名的字母顺序来，不按写的先后
+      const real = [...orders].sort(([a], [b]) => (a < b ? -1 : 1));
+      list.sort((a, b) => { for (const [key, way] of real) if (a[key] !== b[key]) return (a[key] < b[key] ? -1 : 1) * way; return 0; });
       return { data: copy(list.slice(0, most)) };
     },
     async count() { missing(); return { total: [...box.docs.values()].filter((d) => fits(d, want)).length }; },

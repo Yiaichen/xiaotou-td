@@ -76,7 +76,30 @@ test('四张地图各排各的：上榜时把各张地图的成绩一起放上�
   for (const map of ['moon', undefined, 'toString']) assert.equal((await t.as('a', { map })).reason, 'run');
 });
 
-test('按金币从高到低排，一样多的先到的在前；进不了前 50 名也知道自己第几', async () => {
+test('先比波数再比金币，和上榜先后无关；自己也只留打得最远的一局', async () => {
+  const t = setup();
+  const best = { 皮皮: { stolen: 10712, wave: 15 }, 云: { stolen: 501270, wave: 195 }, 小鱼: { stolen: 1796518, wave: 185 }, 小王: { stolen: 9000, wave: 9 }, 阿七: { stolen: 600000, wave: 195 } };
+  for (const [name, run] of Object.entries(best)) await t.as(name, { name, run });
+  const { list } = await t.as('皮皮');
+  assert.deepEqual(list.map((o) => [o.name, o.wave]), [['阿七', 195], ['云', 195], ['小鱼', 185], ['皮皮', 15], ['小王', 9]]);
+  assert.deepEqual((await t.as('皮皮', { run: { stolen: 99999, wave: 14 } })).mine.wave, 15, '金币多但没打得更远，不换');
+  const far = await t.as('皮皮', { run: { stolen: 8000, wave: 190 } });
+  assert.deepEqual([far.mine.rank, far.mine.stolen], [3, 8000]);
+});
+
+test('很多人停在同一波时，前 50 名和自己的名次也不会错', async () => {
+  const t = setup();
+  // 先上榜的金币少；20 个人打得更远，100 个人都停在第 27 波
+  for (let i = 0; i < 100; i++) await t.as(`p${i}`, { name: `玩家${i}`, run: { stolen: 1000 + i, wave: 27 } });
+  for (let i = 0; i < 20; i++) await t.as(`q${i}`, { name: `高手${i}`, run: { stolen: 10 + i, wave: 28 + i } });
+  const r = await t.as('p0');
+  assert.deepEqual([r.list.length, r.mine.rank], [50, 120]);
+  assert.deepEqual([0, 19, 20, 49].map((i) => r.list[i].name), ['高手19', '高手0', '玩家99', '玩家70']);
+  assert.equal((await t.as('p69')).mine.rank, 51);
+  assert.equal((await t.as('p70')).mine.rank, 50);
+});
+
+test('波数和金币都一样时，先到的在前；进不了前 50 名也知道自己第几', async () => {
   const t = setup();
   await t.as('other', { map: 'snow', name: '雪岭', runs: { snow: { stolen: 99999, wave: 40 } } });
   await t.fill(60);

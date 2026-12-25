@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHud, damageRows, short, wholePercent } from '../src/view/hud.js';
+import { createPlates } from '../src/view/podium.js';
 import { createGame } from '../src/core/game.js';
 import { MAPS, pointAt } from '../src/core/maps.js';
 import { SPECIALS, TRAITS } from '../src/core/config.js';
@@ -649,7 +650,7 @@ test('全服榜：榜单、自己那一条、起昵称的框，都在屏幕里�
     const rank = (more) => ({ tab: 'world', map: 'snow', state: 'ok', from: 'menu', can: true, board: { list, mine }, ...more });
     const words = (r) => t.draw(game, { screen: 'rank', rank: r, runs: [] });
     const shown = words(rank());
-    for (const s of ['无尽全服榜', '我的战绩', ...Object.values(MAPS).map((m) => m.name), '改名', '12345', '9999999', '第 137 波', '“一二三四五六七八九十”']) assert.ok(shown.some((o) => o.s === s), `${w}x${h} ${s}`);
+    for (const s of ['无尽全服榜', '我的战绩', ...Object.values(MAPS).map((m) => m.name), '改名', '12345', '9999999 金币', '第 137 波', '“一二三四五六七八九十”']) assert.ok(shown.some((o) => o.s === s), `${w}x${h} ${s}`);
     assert.equal(shown.some((o) => o.s === '好友榜'), !!friends);
     const boxes = (r) => { const at = areas(t, game, ['tab', 'field', 'join', 'back'], 'rank', NONE, r); assert.ok(at.tab.b < at.field.t && at.field.b < at.join.t && at.join.b < at.back.t && at.field.b - at.field.t >= 32 * t.k, `${w}x${h}`); return at; };
     boxes(rank());
@@ -677,6 +678,43 @@ test('全服榜：榜单、自己那一条、起昵称的框，都在屏幕里�
     if (h / w > 1.6) assert.ok(at.enroll.b < h * 0.55, `${w}x${h} 键盘会挡住按钮：${at.enroll.b}`);
     for (const kind of ['tab', 'join', 'back']) assert.equal(area(t, game, kind, 'rank', NONE, naming), null, '框开着时，后面的点不到');
   }
+});
+
+test('全服榜前三名：昵称和宣言不截断，写第几波；流光只在看得见的行上扫，扫完就停', () => {
+  const list = [999, 195, 185, 15].map((wave, i) => ({ name: '一二三四五六七八', stolen: 9999999 - i, wave, me: i === 0, words: '一二三四五六七八九十' }));
+  for (const [w, h, right] of SCREENS) {
+    const t = fakeScreen([w, h], { title: '小偷塔防', muteButton: true, friends: null, world: { limit: { name: 8, words: 10 } }, safeArea: () => ({ top: 20, bottom: 8, topRight: right ?? w - 8 }) }, createHud);
+    const game = createGame(1);
+    const rank = (more) => ({ tab: 'world', map: 'snow', state: 'ok', from: 'menu', can: true, board: { list, mine: { ...list[0], rank: 1 } }, ...more });
+    const words = t.draw(game, { screen: 'rank', rank: rank(), runs: [] }).map((o) => ({ ...o }));
+    const count = (s) => words.filter((o) => o.s === s).length;
+    assert.deepEqual([count('一二三四五六七八'), count('“一二三四五六七八九十”'), count('我')], [5, 4, 1], `${w}x${h}`);
+    assert.deepEqual([count('999'), count('195'), count('185'), count('第 15 波'), count('9999999 金币')], [2, 1, 1, 1, 2], '前三名数字单独放大，后面的照旧');
+    for (const o of words) assert.ok(o.x - (o.align === 'right' ? wide(o) : 0) > 0 && o.x + (o.align === 'left' ? wide(o) : 0) < 720, o.s);
+    const shines = (clock, more, screen = 'rank') => { t.draw(game, { screen, clock, rank: screen === 'rank' ? rank(more) : null, runs: [] }); return t.hud.shining(); };
+    for (const clock of [0.1, 0.9, 1.7, 5.1]) assert.ok(shines(clock), `${clock}`);
+    assert.ok(!shines(2.5) && !shines(4.9), '歇着的时候不用多画');
+    assert.ok(!shines(0.1, { offset: 400 }) && shines(1.7, { offset: 400 }), '第一名滚出去了就不扫');
+    for (const more of [{ tab: 'mine' }, { state: 'loading', board: undefined }, { board: { list: [], mine: null } }, { naming: { kind: 'name', text: '', why: '', busy: false } }]) assert.ok(!shines(0.1, more), JSON.stringify(more).slice(0, 40));
+    assert.ok(!shines(0.1, {}, 'menu'));
+  }
+});
+
+test('前三名的底只画一次，之后滚动直接贴；换了屏幕才重画', () => {
+  const made = [];
+  const quiet = new Proxy({}, { get: (t, key) => t[key] ?? (key.startsWith('create') ? () => ({ addColorStop() {} }) : () => {}), set: (t, key, v) => { t[key] = v; return true; } });
+  const plates = createPlates((width, height) => { const c = { width, height, getContext: () => quiet }; made.push(c); return c; }, (c) => { c.freed = true; });
+  const put = [];
+  const g = { drawImage: (...a) => put.push(a) };
+  const seal = { x: 66, y: 71, r: 36 };
+  for (let y = 0; y < 50; y++) plates.draw(1.5, g, 1, -y, 640, 142, seal);
+  plates.draw(1.5, g, 2, 0, 640, 122, seal);
+  assert.deepEqual([made.length, put.length, made[0].width], [2, 51, 984]);
+  assert.deepEqual(put[10].slice(1, 4), [-8, -18, 656]);
+  plates.clear();
+  assert.ok(made.every((c) => c.freed));
+  plates.draw(1.5, g, 1, 0, 640, 142, seal);
+  assert.equal(made.length, 3);
 });
 
 test('结算画面：排行榜按钮能写“去上榜”和第几名，字不出按钮', () => {
