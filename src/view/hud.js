@@ -14,6 +14,7 @@ import { CARD_BG, SHADE, createPen, inside, middle, pop } from './pen.js';
 import { unitScale } from './portraits.js';
 import { PITCH, drawRows, placeRows, scrollLimit } from './ranklist.js';
 import { createPlates, drawSweep, drawTwinkle } from './podium.js';
+import { RUSH, drawRushBack, drawRushFront } from './rush.js';
 import { GROUPS, HIDDEN_NOTE, HOW, PAGES, SPECIAL_NOTE, SYNERGY_NOTE, growNote, helpLayout, membersOf } from './help.js';
 
 const RANKS = ['white', 'blue', 'gold', 'red'];
@@ -21,6 +22,7 @@ const GOLD_EVERY = 7;
 const DAMAGE_EVERY = 30; // 伤害面板隔几帧更新一次
 const DAMAGE = { w: 236, head: 38, row: 27, most: 6 }; // 对局内的伤害面板
 const CALL = 6; // 加人口、刷新该点了的时候，跳几秒
+const PACE = { 1: [SHADE, '#f2ecff'], 2: ['#ffc84a', '#4a2805'], 4: ['#ff9436', '#3d1500'] }; // 加速按钮的底色和字色，越快越红
 const TOAST = { w: 680, h: 124 }; // 地图中间的提示
 const GHOST = 150; // 拖卡时跟着手指的头像
 const COUNT = 240; // 倒数的数字占多大
@@ -69,6 +71,7 @@ export function createHud(platform, scene) {
   const { outline, solid, fade, panel, plate, text, fit, wrap, photo, coin, person, price } = pen;
   const layers = createLayers(platform, scene);
   const { put, move, toDesign, spot } = layers;
+  const tools = () => ({ g, text, solid, plate, middle, wide: pen.wide }); // 交给别的文件画的时候带上
   const paint = (name, key, fn, at) => layers.paint(name, key, (ctx) => { g = ctx; pen.use(ctx); fn(); }, at);
   const boards = ['world', 'friends', 'mine'].filter((tab) => tab === 'mine' || platform[tab]); // 排行榜有哪几页
   const { inline } = platform; // 抖音要求按钮不小于 88 见方、字尽量大，所以下面有几处尺寸不同
@@ -127,7 +130,9 @@ export function createHud(platform, scene) {
       cards: Array.from({ length: 6 }, (_, i) => cardAt(i)),
       deck: { x: W / 2, y: cardsY + deckH / 2 },
       // 暂停画面
-      resume: row(0), help: inline ? null : row(1), sound: sound ? row(2) : null, music: sound ? row(3) : null, quit: row(inline ? 1 : sound ? 4 : 2),
+      halts: [false, true].map((dare) => Object.fromEntries(['resume', dare && 'rush', !inline && 'help', sound && 'sound', sound && 'music', 'quit'].filter(Boolean).map((name, i) => [name, row(i)]))),
+      // 冲关画面
+      rush: { cx: W / 2, cy: mid - 90, title: mid - 290, halt: { x: 180, y: mid + 176, w: 360, h: 88 } },
       // 选难度画面
       modes: Object.keys(MODES).map((mode, i) => ({ mode, x: 20 + i * 231, y: menuY, w: 218, h: 330 })),
       helpAtMenu: inline ? null : { x: W - 20 - 206 - 12 - 214, y: menuY - 16 - 66, w: 214, h: 66 },
@@ -164,6 +169,7 @@ export function createHud(platform, scene) {
     layers.add('bubble', { x: 0, y: 0, w: BUBBLE.w * 3 + BUBBLE.gap * 2 + 24, h: BUBBLE.h + 36 });
     layers.add('ghost', { x: 0, y: 0, w: GHOST, h: GHOST });
     layers.add('stage', page);
+    if (!inline) layers.add('rush', { x: (W - RUSH.w) / 2, y: layout.rush.cy - 180, ...RUSH });
     if (platform.world) layers.add('shine', { x: layout.crowd.x, y: 0, w: layout.crowd.w, h: SHINE.h });
     return {
       left: Math.max(2, (safe.left || 0) - 12), right: size.w - Math.max(2, (safe.right || 0) - 12), top: (field + 2) * k, bottom: (toolsY - 12) * k,
@@ -274,9 +280,9 @@ export function createHud(platform, scene) {
       const words = next.now ? label : `${next.wave} 波 ${label}`;
       fit(words, r.x + 48, r.y + 23, 23, r.w - 56, next.now ? '#1c1226' : first.color);
     }
-    const fast = speed > 1;
-    plate(layout.speed, fast ? '#ffc84a' : SHADE, inline ? 18 : 11);
-    text(`${speed}x`, ...middle(layout.speed), inline ? 38 : 27, fast ? '#4a2805' : '#f2ecff');
+    const [back, ink] = PACE[speed];
+    plate(layout.speed, back, inline ? 18 : 11);
+    text(`${speed}x`, ...middle(layout.speed), inline ? 38 : 27, ink);
   }
   // 暂停时换成三角形，再点一下继续
   function drawPauseButton(stopped) {
@@ -587,7 +593,7 @@ export function createHud(platform, scene) {
   }
   // 新手提示，按先后排好；每条什么时候出、出多久由 app.js 管。stay：一直留着，直到照做
   // rookie：还没玩熟的人，多讲几条；其他人只提最要紧的
-  function tips(game, rookie = true) {
+  function tips(game, rookie = true, dare = false) { // dare：还没冲过关，可以告诉他有这个功能
     const s = game.state;
     if (s.phase !== 'play') return [];
     const field = s.towers.filter(Boolean);
@@ -595,6 +601,7 @@ export function createHud(platform, scene) {
     const list = [];
     if (s.towers.some((t, pad) => partnersOf(s.towers, pad).length)) list.push({ id: 'fuse', text: '两张满级红卡能融合', sub: '点其中一张，再点头顶的「融合」' });
     if (calls(game).pop) list.push({ id: 'pop', text: '人口满了', sub: '点下面的「加人口」，能放更多单位' });
+    if (dare && canRush(s)) list.push({ id: 'rush', text: '阵容能冲多远？', sub: '点右上角暂停，选「以当前阵容冲关」' });
     if (!rookie) return list;
     const near = almost(game);
     if (near) list.push({ id: 'synergy', text: `再放「${UNITS[near.id].name}」激活羁绊`, sub: `${SYNERGIES[near.tag].name}：${SYNERGIES[near.tag].desc.replace('{v}', SYNERGIES[near.tag].v[0])}` });
@@ -865,7 +872,7 @@ export function createHud(platform, scene) {
 
   // reveal 从 0 到 1：横幅弹出、金币往上数、条子长出来
   // 无尽模式总会守不住，所以不说输赢，只说守到第几波；far：比以前都远，按赢了的样子画
-  function drawEnd(game, best, reveal, record, far, seat) {
+  function drawEnd(game, best, reveal, record, far, seat, dash) {
     const s = game.state;
     const { endless } = MODES[s.mode];
     const won = s.phase === 'won' || far;
@@ -896,7 +903,7 @@ export function createHud(platform, scene) {
       text(endless ? `守到第 ${s.wave} 波` : won ? '守住了！' : '宝库被搬空了', cx, at.ribbon.y + at.ribbon.h / 2 + 3, won ? 58 : 50, '#ffffff', 'center', 9);
     });
     const line = far ? '刷新最远纪录！' : endless ? `最远第 ${best.wave} 波` : won ? `${s.wave} 波全部守住` : `守到第 ${s.wave} 波`;
-    text(`${modeTitle(s.mode)} · ${line}`, cx, at.sub, 28, far ? '#ffdf6a' : '#d9cfee');
+    text(`${dash ? `从第 ${dash.from} 波一路冲来` : modeTitle(s.mode)} · ${line}`, cx, at.sub, 28, far ? '#ffdf6a' : '#d9cfee');
 
     // 金币
     const count = String(Math.round(s.stolen * part(0.2, 0.75)));
@@ -1310,29 +1317,40 @@ export function createHud(platform, scene) {
   }
 
   // ---- 暂停 ----
-  function drawPause(s, muted, music, leaving, away) {
+  // 无尽模式、场上有单位才能冲关。inline 的平台没有这个
+  const canRush = (s) => !inline && !!MODES[s.mode].endless && s.towers.some(Boolean);
+  const haltsOf = (s) => layout.halts[+canRush(s)];
+  function drawPause(s, muted, music, leaving, away, daring) {
     if (inline) { drawPauseInline(s, leaving); return; }
+    const at = haltsOf(s);
     g.fillStyle = 'rgba(18,12,28,0.72)';
     g.fillRect(page.x, 0, page.w, H);
-    text(away ? '已自动暂停' : '暂停', W / 2, layout.resume.y - 96, 72, '#fff3dc', 'center', 10);
-    text(`${away ? '进度存好了 · ' : ''}${modeTitle(s.mode)} · 第 ${MODES[s.mode].endless ? s.wave : `${s.wave}/${lastWaveOf(s.mode)}`} 波`, W / 2, layout.resume.y - 36, 28, '#cfc4e6');
-    panel(layout.resume, ['#ffc84a', '#e08a1a'], '#fff0b0', 22, 4);
-    text('继续', ...middle(layout.resume), 38, '#4a2805');
-    for (const [r, label, on, icon] of [[layout.sound, '音效', !muted, speaker], [layout.music, '音乐', music, notes]]) {
+    text(away ? '已自动暂停' : '暂停', W / 2, at.resume.y - 96, 72, '#fff3dc', 'center', 10);
+    text(`${away ? '进度存好了 · ' : ''}${modeTitle(s.mode)} · 第 ${MODES[s.mode].endless ? s.wave : `${s.wave}/${lastWaveOf(s.mode)}`} 波`, W / 2, at.resume.y - 36, 28, '#cfc4e6');
+    panel(at.resume, ['#ffc84a', '#e08a1a'], '#fff0b0', 22, 4);
+    text('继续', ...middle(at.resume), 38, '#4a2805');
+    if (at.rush) {
+      const [x, y] = middle(at.rush);
+      panel(at.rush, daring ? ['#ff7a4a', '#c0301e'] : ['#a45cf4', '#5a22b4'], daring ? '#ffd8b0' : '#e8c8ff', 22, 4);
+      text(daring ? '再点一次，开始冲关' : '以当前阵容冲关', x, y - 15, 33, '#ffffff');
+      text(daring ? '中途可以停下，停在哪波算哪波' : '宝箱随机拿，一直打到守不住', x, y + 21, 22, daring ? '#ffe9d8' : '#ecd8ff');
+    }
+    for (const [r, label, on, icon] of [[at.sound, '音效', !muted, speaker], [at.music, '音乐', music, notes]]) {
       if (!r) continue;
       plate(r, 'rgba(255,255,255,0.13)', 22);
       drawSwitch(r, on, icon);
       text(label, r.x + 86, r.y + r.h / 2 + 2, 33, '#ffffff', 'left');
       text(on ? '开' : '关', r.x + r.w - 32, r.y + r.h / 2 + 2, 33, on ? '#9dff8a' : '#ff9a86', 'right');
     }
-    helpButton(layout.help, 'rgba(255,255,255,0.13)', 46, 40);
-    plate(layout.quit, leaving ? 'rgba(170,46,40,0.85)' : 'rgba(255,255,255,0.13)', 22);
-    text(quitWords(s, leaving), ...middle(layout.quit), 33, '#ffd0c0');
+    helpButton(at.help, 'rgba(255,255,255,0.13)', 46, 40);
+    plate(at.quit, leaving ? 'rgba(170,46,40,0.85)' : 'rgba(255,255,255,0.13)', 22);
+    text(quitWords(s, leaving), ...middle(at.quit), 33, '#ffd0c0');
   }
   const quitWords = (s, leaving) => (leaving ? '再点一次，结束这局' : MODES[s.mode].endless && s.wave ? '结束并结算' : platform.saveRun && s.wave ? '存档，回首页' : '重新选难度');
   // 不压暗画面，两个按钮直接画在地图上
   function drawPauseInline(s, leaving) {
-    for (const [r, colors, words, color] of [[layout.resume, ['#ffc84a', '#e08a1a'], '继续', '#4a2805'], [layout.quit, leaving ? ['#d2503c', '#8a2420'] : ['#6a5a8c', '#40345c'], quitWords(s, leaving), '#ffffff']]) {
+    const at = haltsOf(s);
+    for (const [r, colors, words, color] of [[at.resume, ['#ffc84a', '#e08a1a'], '继续', '#4a2805'], [at.quit, leaving ? ['#d2503c', '#8a2420'] : ['#6a5a8c', '#40345c'], quitWords(s, leaving), '#ffffff']]) {
       plate({ ...r, y: r.y + 6 }, 'rgba(10,6,16,0.5)', 22);
       panel(r, colors, '#fff0b0', 22, 4);
       text(words, ...middle(r), 38, color);
@@ -1343,8 +1361,8 @@ export function createHud(platform, scene) {
     resize,
     tips,
     // half：上一局没打完的状态，首页显示“继续上一局”；asking：想开新局，先问它怎么办；away：是切出去才暂停的；ready：倒数还剩几秒
-    // ui：{ screen: menu | ask | play | pause | rank | help, focus: { slot, card, pad, moving: 正给选中的单位挑新位置, fusing: 正挑和它融合的另一张, tag, special, odds, over }, drag: 手指位置, grow, clock, message: { text, sub, warn, need, lack, at } 地图中间的提示（inline 时写在顶栏下面那一条里）, dealt: 换过一手卡之后过了几秒, banner, records, runs, rank, help, speed, muted, music, chart: 伤害面板展开还是收起，不传就展开, reveal: 结算画面的出场进度, record: 这一局刷新了最高纪录, far: 无尽模式比以前守得都久, leaving: 点过一次“结束并结算”, known: 合成过的隐藏卡, seat: 结算画面排行榜按钮上的字 }
-    draw(game, { screen, focus, drag, grow, clock = 0, message, dealt = 1, banner, records, runs, rank, help, speed, muted, music, chart = true, reveal = 1, record = false, far = false, leaving = false, known = [], half = null, asking = null, away = false, ready = 0, seat }) {
+    // ui：{ screen: menu | ask | play | pause | rush | rank | help, focus: { slot, card, pad, moving: 正给选中的单位挑新位置, fusing: 正挑和它融合的另一张, tag, special, odds, over }, drag: 手指位置, grow, clock, message: { text, sub, warn, need, lack, at } 地图中间的提示（inline 时写在顶栏下面那一条里）, dealt: 换过一手卡之后过了几秒, banner, records, runs, rank, help, speed, muted, music, chart: 伤害面板展开还是收起，不传就展开, reveal: 结算画面的出场进度, record: 这一局刷新了最高纪录, far: 无尽模式比以前守得都久, leaving: 点过一次“结束并结算”, daring: 点过一次“以当前阵容冲关”, dash: 冲关的情况，见 rush.js，结算画面也用, known: 合成过的隐藏卡, seat: 结算画面排行榜按钮上的字 }
+    draw(game, { screen, focus, drag, grow, clock = 0, message, dealt = 1, banner, records, runs, rank, help, speed, muted, music, chart = true, reveal = 1, record = false, far = false, leaving = false, known = [], half = null, asking = null, away = false, ready = 0, daring = false, dash = null, seat }) {
       const s = game.state;
       found = known;
       waiting = !!half;
@@ -1352,7 +1370,8 @@ export function createHud(platform, scene) {
       const over = s.phase === 'won' || s.phase === 'lost';
       const relic = s.phase === 'relic';
       const { pads } = MAPS[s.map];
-      const field = !menu && !over; // 正在打：顶栏、底栏都在
+      const rushing = screen === 'rush';
+      const field = !menu && !over && !rushing; // 正在打：顶栏、底栏都在
       const live = field && screen !== 'pause'; // 没暂停：说明、横幅、按钮才出现
       const next = field ? nextSpecial(s) : null;
       const levels = s.towers.map((t) => t && t.type + t.level);
@@ -1415,14 +1434,16 @@ export function createHud(platform, scene) {
         move('toast', { ...at, x: at.x + shake }, pop(Math.min(1, past / 0.22)), W / 2, y);
       } else if (!inline) paint('toast', null);
       const onField = help?.from === 'pause' ? s.towers.filter(Boolean).map((t) => t.type) : null; // 从对局里点开的说明
-      const stage = screen === 'rank' ? [rank, runs] : screen === 'help' ? [help, onField, found.length] : menu ? [records, s.map, half && [half.mode, half.wave, half.stolen], asking] : over ? [s.phase, s.stolen, game.popUsed(), reveal, far, seat] : screen === 'pause' ? [muted, music, leaving, away, s.wave, relic && [s.relicOffer, s.relicRerolls]] : relic ? [s.relicOffer, s.relicRerolls] : null;
+      const stage = screen === 'rank' ? [rank, runs] : screen === 'help' ? [help, onField, found.length] : menu ? [records, s.map, half && [half.mode, half.wave, half.stolen], asking] : over ? [s.phase, s.stolen, game.popUsed(), reveal, far, seat, dash?.from] : rushing ? [] : screen === 'pause' ? [muted, music, leaving, away, daring, s.wave, relic && [s.relicOffer, s.relicRerolls]] : relic ? [s.relicOffer, s.relicRerolls] : null;
       paint('stage', stage && JSON.stringify([screen, stage]), () => {
         if (screen === 'rank') drawRank(rank, runs);
         else if (screen === 'help') drawHelp(help, onField);
         else if (menu) { drawMenu(records, s.map, half); if (asking) drawAsk(half); }
-        else if (over) drawEnd(game, records[s.mode], reveal, record, far, seat);
-        else { if (relic) drawRelics(s); if (screen === 'pause') drawPause(s, muted, music, leaving, away); }
+        else if (over) drawEnd(game, records[s.mode], reveal, record, far, seat, dash);
+        else if (rushing) drawRushBack({ ...tools(), rays, page, H, at: layout.rush });
+        else { if (relic) drawRelics(s); if (screen === 'pause') drawPause(s, muted, music, leaving, away, daring); }
       });
+      if (!inline) paint('rush', rushing ? String(clock) : null, () => drawRushFront({ ...tools(), at: layout.rush }, s, dash, clock));
       if (platform.world) shine(screen === 'rank' && !rank.naming && rank.tab === 'world' && rank.state === 'ok' ? rank : null, clock);
       if (layout.count) {
         const n = live && !relic ? Math.ceil(ready) : 0;
@@ -1459,6 +1480,7 @@ export function createHud(platform, scene) {
         const [dx, dy] = inline ? [Math.max(0, (88 - r.w) / 2), Math.max(0, (88 - r.h) / 2)] : [d, d];
         return inside({ x: r.x - dx, y: r.y - dy, w: r.w + dx * 2, h: r.h + dy * 2 }, x, y);
       };
+      const pauseAt = (s) => { const at = haltsOf(s); const kind = Object.keys(at).find((q) => near(at[q])); return kind ? { kind } : null; };
       const first = (...kinds) => { const kind = kinds.find((q) => near(layout[q])); return kind ? { kind } : null; };
       if (screen === 'rank') {
         if (rank?.naming) return first('type', 'enroll', 'unname');
@@ -1497,7 +1519,8 @@ export function createHud(platform, scene) {
         const kind = ['again', 'menu', 'rank'].find((q) => at[q] && inside(at[q], p.x, p.y));
         return kind ? { kind } : null;
       }
-      if (screen === 'pause') return inline && near(layout.pause) ? { kind: 'resume' } : first('resume', 'help', 'sound', 'music', 'quit');
+      if (screen === 'rush') return near(layout.rush.halt, 8) ? { kind: 'halt' } : null;
+      if (screen === 'pause') return inline && near(layout.pause) ? { kind: 'resume' } : pauseAt(state);
       if (state.phase === 'play' && near(layout.speed, 4)) return { kind: 'speed' };
       if (near(layout.pause, 9)) return { kind: 'pause' };
       if (state.phase === 'relic') {

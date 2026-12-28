@@ -722,7 +722,7 @@ export function createFx(scene, camera, createCanvas) {
     thin(k) { thick = k; },
     // 持续显示的圈：选中单位的射程
     range(at, radius) { rangeOf = at && { ...at, radius }; },
-    update(dt, state, clock) {
+    update(dt, state, clock, calm = dt) {
       towers = state.towers;
       drawZones(state, dt);
       drawShots(state, dt, clock);
@@ -730,7 +730,7 @@ export function createFx(scene, camera, createCanvas) {
       pools.circle.items = pools.circle.items.filter((o) => !o.range || rangeOf);
       for (const o of pools.circle.items) if (o.range) Object.assign(o, { x: rangeOf.x, y: 0.11, z: rangeOf.z, flat: true, size: rangeOf.radius * 2.08, color: 0xffe9a0 });
       drawPools(dt);
-      drawTexts(dt);
+      drawTexts(Math.min(dt, calm));
     },
     setPads(list) { pads = list; measure(); },
     clear() {

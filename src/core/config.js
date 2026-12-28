@@ -20,7 +20,7 @@ export const RULES = {
   waveInterval: 18,
   specialEvery: 3, // 每几波一个特殊怪关卡，打完开宝箱
   relicRerolls: 1, // 每次开宝箱可以免费换几批
-  moveEvery: 60, // 同一个单位隔几秒才能再移动一次（对局里的时间，2 倍速时走得快一倍）
+  moveEvery: 60, // 同一个单位隔几秒才能再移动一次（对局里的时间，加速时跟着变快）
   critChance: 5,
   critDamage: 2,
 };

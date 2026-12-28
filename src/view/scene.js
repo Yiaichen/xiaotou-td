@@ -159,7 +159,7 @@ export function createScene(platform, map = FIRST_MAP) {
   }
 
   const ease = (k) => 1 + 2.2 * (k - 1) ** 3 + 1.2 * (k - 1) ** 2;
-  function syncUnits(state, dt, selectedPad) {
+  function syncUnits(state, dt, selectedPad, calm) {
     state.towers.forEach((t, i) => {
       if (!t) { units[i] = null; return; }
       if (!units[i] || units[i].type !== t.type) units[i] = { type: t.type, punch: 0, aim: 0, turn: 0, born: 0, idle: 9, seed: i * 1.7, morph: 0 };
@@ -187,7 +187,7 @@ export function createScene(platform, map = FIRST_MAP) {
       else if (state.buffs.dmg.t > 0) tint = [1, 0.62, 0.3, 0.16];
       batchFor(`${t.type}:${t.level}`, MOST_PADS).push({ x, y: 0.1 + (1 - Math.min(1, drop)) * 1.6 + pop * 1.2 + leap, z, turn: u.turn + u.morph ** 2 * 6.283, scale: scale * breath * (1 - squash) * Math.min(1.05, drop + 0.15), wide: scale * (1 + squash) * Math.min(1.05, drop + 0.15), hit: Math.sin(u.punch * Math.PI * 0.9), time: clock + u.seed, tint });
       if (def.skill.active) bar(x, 0.05, z + 0.62, 0.62, t.mana / MANA, t.mana >= MANA * 0.98 ? 0x9fe8ff : 0x3f8cff, 0.065);
-      if (isFused(t)) fx.wings({ x, y: 0.1 + pop * 1.2 + leap, z, turn: u.turn + u.morph ** 2 * 6.283, scale, time: clock + u.seed }, dt);
+      if (isFused(t)) fx.wings({ x, y: 0.1 + pop * 1.2 + leap, z, turn: u.turn + u.morph ** 2 * 6.283, scale, time: clock + u.seed }, calm);
       if (isFused(t) && Math.random() < dt * 8) fx.sparkle({ x: x + (Math.random() - 0.5) * 1.1, y: 0.2 + Math.random() * 1.3, z: z + (Math.random() - 0.5) * 0.6 }, Math.random() > 0.3 ? 0xffc83a : isHonor(t) ? 0x4affc0 : 0xff5a7a, 0.24);
       if (top && Math.random() < dt * 4) fx.sparkle({ x: x + (Math.random() - 0.5) * 0.9, y: 0.15, z: z + (Math.random() - 0.5) * 0.8 }, AURA[def.factions[Math.random() > 0.5 ? def.factions.length - 1 : 0]], 0.2);
       if (isHidden(t.type)) fx.halo({ x, y: 0.1 + leap, z, scale, time: clock + u.seed, unit: t.type, kills: t.kills });
@@ -297,15 +297,16 @@ export function createScene(platform, map = FIRST_MAP) {
       fx.clear();
     },
     // focus：{ card: 单位 id, pad: 选中的单位位置, moving: 正给它挑新位置, fusing: 正挑和它融合的另一张, over: 卡或单位拖到了哪个石台上, only: 只有这几个石台亮圈，不填就是全部 }
-    render(state, dt, focus) {
-      clock += dt;
+    // dt：对局往前走了几秒。calm：背景动画和飘字走几秒，高倍速时比 dt 小，不然水面、流光乱闪，数字来不及看
+    render(state, dt, focus, calm = dt) {
+      clock += calm;
       shake = Math.max(0, shake - dt);
       swap = Math.max(0, swap - dt * 2);
       const batchList = [...Object.values(batches), frozen, chests, bubbles];
       for (const b of batchList) b.begin();
       barCount = 0;
       stage.update(clock, state.towers, shake);
-      syncUnits(state, dt, focus.pad);
+      syncUnits(state, dt, focus.pad, calm);
       syncEnemies(state, dt);
       if (state.phase === 'relic') chestX.slice(0, state.relicOffer.length).forEach((x, i) => chests.push({ x, y: CHEST.y + Math.sin(clock * 2.6 + i) * 0.07 + Math.sin(swap * Math.PI) * 0.25, z: CHEST.z, scale: chestSize, turn: Math.sin(clock * 1.5 + i) * 0.18 + swap * swap * Math.PI * 2, time: clock }));
       for (const b of batchList) b.end();
@@ -316,7 +317,7 @@ export function createScene(platform, map = FIRST_MAP) {
       const over = focus.card || focus.moving ? focus.over ?? null : null;
       const ring = chosen && chosen.s ? { at: over ?? focus.pad, r: chosen.s.range } : over !== null ? { at: over, r: rangeAt(focus.card, state.towers[over]?.type === focus.card ? Math.min(maxLevel(focus.card), state.towers[over].level + 1) : 0) } : null; // 拖到同名单位上是升级，画升级后的射程
       fx.range(ring && { x: pads[ring.at][0], z: pads[ring.at][1] }, ring?.r);
-      fx.update(state.phase === 'play' ? dt : dt * 0.5, state, clock);
+      fx.update(state.phase === 'play' ? dt : dt * 0.5, state, clock, calm);
       const mates = focus.fusing ? partnersOf(state.towers, focus.pad) : [];
       padMarks.forEach((m, i) => {
         const t = state.towers[i];

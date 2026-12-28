@@ -10,6 +10,7 @@ const SHOT_SPEED = 7.5;
 const MELEE = ['slash', 'lance', 'claw']; // 不飞弹体，出手就打中
 const MERGE = 0.8; // 融合时先飞过去再合成，要几秒
 const HERD = { speed: 9, reach: 0.55, push: 1 }; // 兽群：每秒跑多远、多近算撞上、撞退多远
+const MOST = 0.4; // 一帧最多往前算几秒。4 倍速、一秒 10 帧时刚好够，再慢就让对局跟着慢，不越欠越多
 const HOP = 0.4; // 移动时跳过去要几秒，落地才出手
 const AHEAD = 6; // 无尽模式总是提前排好几波，界面要预告
 const TROPHY_EVERY = 40; // 战利品墙：每打倒几个怪算一次
@@ -149,7 +150,8 @@ export function createGame(seed = 1, mode = 'easy', mapId = FIRST_MAP, saved = n
     coldT: 0, // 寒潮：离下次冰冻还有几秒
     lockWave: 0, // 大铁锁：最近一次用掉是第几波
   };
-  const emit = (type, data) => events.push({ type, ...data });
+  let hush = false; // 正在冲关：画面跟不上，只报要紧的事
+  const emit = (type, data) => { if (!hush || ['end', 'relic', 'fuse'].includes(type)) events.push({ type, ...data }); };
   const relic = (id) => state.relics[id] || 0;
   const at = (t) => ({ x: map.pads[t.pad][0], z: map.pads[t.pad][1] });
   const togo = (e) => map.tracks[e.route].length - e.d; // 离宝库还有多远
@@ -908,12 +910,23 @@ export function createGame(seed = 1, mode = 'easy', mapId = FIRST_MAP, saved = n
 
   function update(dt) {
     if (!playing()) return;
-    acc += Math.min(dt, 0.25);
+    acc += Math.min(dt, MOST);
     while (acc >= STEP && playing()) { acc -= STEP; step(); }
   }
 
+  // 冲关：不等画面，一口气往前算这么多秒，中间碰到宝箱就随便拿一个。规则和自己打完全一样，守不住就结束
+  function rush(seconds) {
+    hush = true;
+    for (let n = Math.round(seconds / STEP); n > 0; n--) {
+      if (state.phase === 'relic') pickRelic(Math.floor(rng() * state.relicOffer.length));
+      if (!playing()) break;
+      step();
+    }
+    hush = false;
+  }
+
   return {
-    state, update, settle, save, build, upgrade, sell, fuse, mayFuse, move, mayMove, moveWait, refresh, buyPop, pickRelic, rerollRelics,
+    state, update, rush, settle, save, build, upgrade, sell, fuse, mayFuse, move, mayMove, moveWait, refresh, buyPop, pickRelic, rerollRelics,
     popUsed, popPrice, refreshPrice, odds, upgradePrice, sellPrice,
     takeEvents() { const out = events; events = []; return out; },
   };

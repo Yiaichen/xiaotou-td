@@ -4,7 +4,7 @@ import { createHud, damageRows, short, wholePercent } from '../src/view/hud.js';
 import { createPlates } from '../src/view/podium.js';
 import { createGame } from '../src/core/game.js';
 import { MAPS, pointAt } from '../src/core/maps.js';
-import { SPECIALS, TRAITS } from '../src/core/config.js';
+import { RELICS, SPECIALS, TRAITS } from '../src/core/config.js';
 import { GROW, HIDDEN_IDS, RARITY, SYNERGIES, UNITS, canPlace } from '../src/core/units.js';
 import { GROUPS, HIDDEN_NOTE, HOW, PAGES, membersOf } from '../src/view/help.js';
 import { fakeScreen } from './fake-screen.mjs';
@@ -423,7 +423,7 @@ test('倍速按钮写着现在的倍数，和暂停、羁绊、特殊关预告�
     const game = createGame(4, 'hard');
     game.state.synergies = ['thief', 'kingdom', 'frost', 'flame', 'storm', 'forest'].map((tag) => ({ tag, count: 4, tier: 2 }));
     assert.ok(t.draw(game).some((o) => o.s === '1x'));
-    assert.ok(t.draw(game, { speed: 2 }).some((o) => o.s === '2x'));
+    for (const speed of [2, 4]) assert.ok(t.draw(game, { speed }).some((o) => o.s === `${speed}x`));
     const [tag, special, speed, pause] = ['tag', 'special', 'speed', 'pause'].map((kind) => area(t, game, kind, 'play', NONE));
     assert.ok(tag.r <= special.l + 6 * t.k && special.r <= speed.l && speed.r <= pause.l, `${w}x${h} ${JSON.stringify({ tag, special, speed, pause })}`);
     for (const b of [speed, pause]) assert.ok(b.r - b.l >= 24 && b.b - b.t >= 20, `${w}x${h} 太小`);
@@ -891,6 +891,43 @@ test('首页“继续上一局”：写明难度、波次和金币，不压住�
     assert.ok(box.goon.b < box.fresh.t && box.cancel);
     assert.ok(!t.draw(game, { screen: 'menu', records }).some((o) => o.s === '继续上一局'));
     assert.equal(area(t, game, 'goon', 'menu', NONE), null);
+  }
+});
+
+test('冲关：暂停画面多一个按钮，几个按钮不重叠；冲关画面只有波数和“停下”，三位数、大数字也放得下', () => {
+  for (const [w, h, right] of SCREENS) {
+    const t = setup([w, h], right);
+    const game = createGame(4, 'hell');
+    game.state.hand[0] = 'archer';
+    assert.equal(area(t, game, 'rush', 'pause', NONE), null, '场上没单位就没有');
+    game.build(0, 0);
+    Object.assign(game.state, { wave: 87, stolen: 1234567, kills: 98765, lives: 20 });
+    const kinds = ['resume', 'rush', 'help', 'sound', 'music', 'quit'];
+    const box = areas(t, game, kinds, 'pause', NONE);
+    kinds.forEach((kind, i) => { assert.ok(box[kind] && box[kind].b < h - 8 && box[kind].b - box[kind].t >= 30, `${w}x${h} ${kind}`); if (i) assert.ok(box[kinds[i - 1]].b < box[kind].t, `${w}x${h} ${kind} 叠了`); });
+    for (const daring of [false, true]) {
+      const words = t.draw(game, { screen: 'pause', daring }).map((o) => ({ ...o }));
+      const label = words.find((o) => o.s === (daring ? '再点一次，开始冲关' : '以当前阵容冲关'));
+      assert.ok(label && words.filter((o) => o.y > label.y - 5 && o.y < label.y + 50).every((o) => wide(o) < 400), '字不出按钮');
+    }
+    const dash = { from: 87, best: 140, relic: 'atk', at: 1 };
+    const still = t.draw(game, { screen: 'rush', dash, clock: 1 }).filter((o) => ['冲关中', '停下，我自己来'].includes(o.s)).map((o) => ({ ...o })); // 不变的那层只画一次
+    assert.equal(still.length, 2);
+    for (const [wave, line] of [[88, '最远纪录：第 140 波'], [177, '超过最远纪录：第 140 波']]) {
+      game.state.wave = wave;
+      const words = [...still, ...t.draw(game, { screen: 'rush', dash, clock: wave }).map((o) => ({ ...o }))];
+      for (const s of [String(wave), line, `随机宝箱：${RELICS.atk.name}`]) assert.ok(words.some((o) => o.s === s), `${s}：${words.map((o) => o.s)}`);
+      assert.ok(words.every((o) => wide(o) < 690), `${w}x${h} 太宽`);
+      const rows = words.filter((o) => !['第', '波', String(wave)].includes(o.s)).sort((a, b) => a.y - b.y);
+      rows.forEach((o, i) => { if (i) assert.ok(o.y - rows[i - 1].y >= (o.size + rows[i - 1].size) / 2, `${rows[i - 1].s} 和 ${o.s} 叠了`); });
+    }
+    assert.ok(area(t, game, 'halt', 'rush', NONE));
+    for (const kind of ['pause', 'speed', 'pop', 'refresh', 'card', 'pad']) assert.equal(area(t, game, kind, 'rush', NONE), null, `${kind} 冲关时点不到`);
+    Object.assign(game.state, { phase: 'lost', wave: 177 });
+    const records = { hell: { ...RECORD, wave: 177 } };
+    const end = (ui) => t.draw(game, { records, ...ui });
+    assert.ok(end({ dash, far: true }).some((o) => o.s === '从第 87 波一路冲来 · 刷新最远纪录！' && wide(o) < 640));
+    assert.ok(end({ far: true }).some((o) => o.s === '无尽模式 · 刷新最远纪录！'));
   }
 });
 

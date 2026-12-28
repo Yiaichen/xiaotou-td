@@ -19,6 +19,10 @@ const BREATH = 4; // 两条新手提示之间隔几秒
 const ROOKIE = 3; // 没通关过、打完的局数比这少，算新手
 const KEEP = 10; // 战绩留最好的几局
 const COUNT = 3; // 切出去回来、接着打上一局时，倒数几秒再开始
+const SPEEDS = [1, 2, 4]; // 加速按钮每点一下换到下一个，最后回到 1。颜色在 hud.js 的 PACE
+const CALM = 2; // 背景动画和飘字最多跟着快几倍
+const DASH = { slow: 36, fast: 540, grow: 1.05, busy: 20, tip: 15 }; // 冲关：每秒往前算几秒，从 slow 越冲越快到 fast（一波 18 秒），每帧最多算 busy 毫秒；第 tip 波起提示一次有这个功能
+const RAPID = 1.1; // 4 倍速时，横幅只显示几秒
 // 选难度画面背后的演示：[单位, 等级]，站在露出来的那一段路边
 const SHOW = [['thief', 4], ['archer', 2], ['frostmage', 2], ['knight', 2], ['king', 2]];
 const stands = ({ pads }) => pads.map((_, i) => i).filter((i) => pads[i][1] > -4.4).sort((a, b) => { const far = ([x, z]) => Math.abs(z + 1.6) + Math.abs(x) * 0.35; return far(pads[a]) - far(pads[b]); });
@@ -47,6 +51,8 @@ function readBests(saved) {
   return Object.fromEntries(Object.keys(MAPS).filter((id) => good(saved?.bests?.[id])).map((id) => [id, { stolen: saved.bests[id].stolen, wave: saved.bests[id].wave }]));
 }
 
+const speedOf = (saved) => (SPEEDS.includes(saved?.speed) ? saved.speed : 1);
+
 // 合成过的隐藏卡，图鉴里能看
 const readFound = (saved) => HIDDEN_IDS.filter((id) => Array.isArray(saved?.found) && saved.found.includes(id));
 
@@ -62,12 +68,12 @@ export function startApp(platform, { hud: firstHud, seed, map } = {}) {
   let runs = readRuns(saved, records);
   const bests = readBests(saved);
   let found = readFound(saved);
-  let speed = saved?.speed === 2 ? 2 : 1; // 对局快慢，只有单人玩法能调
+  let speed = speedOf(saved); // 对局快慢，只有单人玩法能调
   let chart = true; // 对局里的伤害面板：每局开始都是展开的，点标题收起
   let muted = platform.muteButton && !!saved?.muted;
   let music = !platform.muteButton || saved?.music !== false; // 默认打开
   const audio = createAudio(platform.audio, { muted, music });
-  let screen = 'menu'; // menu 选难度 | ask 开新局之前先问上一局怎么办 | play | pause | rank 排行榜 | help 玩法说明
+  let screen = 'menu'; // menu 选难度 | ask 开新局之前先问上一局怎么办 | play | pause | rush 冲关 | rank 排行榜 | help 玩法说明
   let rank = null; // 排行榜：{ tab, state, from: 从哪个画面来的 }，全服榜还有 { map, board, offset, can, refused, naming }，见 hud 的 drawWorld
   let nick = typeof saved?.nick === 'string' ? saved.nick : ''; // 全服榜上用的昵称，空的就是还没上榜
   const asks = { sent: 0, heard: 0 }; // 问过云端几次、听到第几次的回答了，晚到的旧回答不能盖掉新的
@@ -95,6 +101,9 @@ export function startApp(platform, { hud: firstHud, seed, map } = {}) {
   let clock = 0;
   let lastFrame = 0;
   let leaving = false; // 无尽模式点过一次“结束并结算”，再点一次才真的结束
+  let daring = false; // 点过一次“以当前阵容冲关”，再点一次才开始
+  let dash = null; // 冲关：{ from: 从第几波开始, best: 以前最远第几波, relic: 刚拿的宝箱, at: 冲了几秒 }，结算画面也要用
+  let dared = !!saved?.dared; // 冲过关，不用再提示
   let paused = false;
   let turn = 0;
   let down = null; // 手指按下的位置，at 是什么时候按的，card 是按在第几张卡上，unit 是按在哪个石台的单位上
@@ -123,6 +132,7 @@ export function startApp(platform, { hud: firstHud, seed, map } = {}) {
     game = next;
     real = to === 'play';
     away = false;
+    dash = null;
     ready = 0;
     screen = to;
     focus = NONE;
@@ -167,7 +177,7 @@ export function startApp(platform, { hud: firstHud, seed, map } = {}) {
   function coach() {
     if (clock < coachAt) return; // 一秒看五次就够，不用每帧算
     coachAt = clock + 0.2;
-    const due = hud.tips(game, rookie());
+    const due = hud.tips(game, rookie(), !dared && game.state.wave >= DASH.tip);
     if (tip && (clock > tip.until || focus.pad !== null || !due.some((o) => o.id === tip.id))) { tip = null; quietUntil = clock + BREATH; } // 点了单位就算看到了
     if (tip || banner || message || clock < quietUntil || focus.card || focus.pad !== null) return; // 正选着东西就先不打扰
     const next = due.find((o) => !told.has(o.id));
@@ -206,11 +216,11 @@ export function startApp(platform, { hud: firstHud, seed, map } = {}) {
     lift();
     keep(true);
     if (platform.inline || !real) return;
-    if (screen === 'play' && game.state.phase === 'play') ACT.pause();
+    if (screen === 'rush' || (screen === 'play' && game.state.phase === 'play')) ACT.pause();
     away = screen === 'pause';
   }
 
-  const remember = () => { touched = true; platform.save({ records, runs, bests, found, speed, muted, music, guided, nick, map: place }); };
+  const remember = () => { touched = true; platform.save({ records, runs, bests, found, speed, muted, music, guided, dared, nick, map: place }); };
 
   // 好友榜由平台画：先要授权，再把自己的最好成绩报上去
   function showFriends() {
@@ -297,11 +307,25 @@ export function startApp(platform, { hud: firstHud, seed, map } = {}) {
         held = half;
         return;
       }
+      daring = false;
       if (leaving) { game.settle(); screen = 'play'; } else leaving = true;
     },
-    pause: () => { screen = 'pause'; focus = NONE; leaving = away = false; },
+    // 冲关：不再动手，用现在的阵容一直打到守不住。先点一次看清楚，再点一次才开始
+    rush() {
+      leaving = false;
+      if (!daring) { daring = true; return; }
+      keep(); // 冲到一半闪退，还能从这里接着打
+      dash = { from: Math.max(1, game.state.wave), best: records[game.state.mode].wave, relic: null, at: 0 };
+      if (!dared) { dared = true; remember(); }
+      screen = 'rush';
+      daring = away = false;
+      message = tip = banner = null;
+      audio.play('special');
+    },
+    halt() { keep(); ACT.pause(); }, // 不冲了，停在这一波，接着自己打
+    pause: () => { screen = 'pause'; focus = NONE; dash = null; leaving = daring = away = false; },
     resume: () => { screen = 'play'; if (away) ready = COUNT; away = false; },
-    speed: () => { speed = speed === 1 ? 2 : 1; remember(); },
+    speed: () => { speed = SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.length]; remember(); },
     chart: ({ open }) => { chart = !open; },
     rank() {
       const ended = screen === 'play'; // 从结算画面来的
@@ -392,7 +416,7 @@ export function startApp(platform, { hud: firstHud, seed, map } = {}) {
     },
   };
   // 花钱的操作由游戏事件出声，这里只管点选
-  const CLICK = ['mode', 'goon', 'fresh', 'cancel', 'place', 'again', 'menu', 'quit', 'pause', 'resume', 'speed', 'chart', 'rank', 'help', 'page', 'look', 'book', 'tab', 'field', 'grant', 'join', 'speak', 'type', 'enroll', 'unname', 'back', 'sound', 'music', 'card', 'tag', 'special', 'odds'];
+  const CLICK = ['mode', 'goon', 'fresh', 'cancel', 'place', 'again', 'menu', 'quit', 'pause', 'resume', 'halt', 'speed', 'chart', 'rank', 'help', 'page', 'look', 'book', 'tab', 'field', 'grant', 'join', 'speak', 'type', 'enroll', 'unname', 'back', 'sound', 'music', 'card', 'tag', 'special', 'odds'];
   function tap(point) {
     const hit = hud.pick(point, game.state, screen, focus, rank, help);
     if (screen === 'play') message = null;
@@ -441,10 +465,11 @@ export function startApp(platform, { hud: firstHud, seed, map } = {}) {
       const elite = groups.find(([type]) => type === 'boss') || groups.find(([type]) => ENEMIES[type].elite);
       const king = elite?.[0] === 'boss' ? [ENEMIES.boss.name] : []; // 无尽模式里大王会和特殊怪一起来
       const traits = special.map((id) => SPECIALS[id]);
-      banner = traits.length
-        ? { text: [...king, ...special.map((id) => ENEMIES[id].name)].join('＋'), sub: `${traits.map((t) => t.trait).join('＋')}：${traits.length > 1 ? '两种一起来' : traits[0].desc}`, color: traits[0].color, face: special[0], until: clock + 2.8 }
-        : trait ? { text: `${elite ? ENEMIES[elite[0]].name : `第 ${e.wave} 波`} · ${SPECIALS[trait].trait}`, sub: TRAITS[trait].desc, color: SPECIALS[trait].color, until: clock + 2.4 }
-        : { text: `第 ${e.wave} 波`, sub: elite && `${ENEMIES[elite[0]].name}来袭！`, color: elite ? '#ff9a7a' : undefined, until: clock + 1.5 };
+      const rapid = speed > 2 && !hud.tapOnly; // 4 倍速一波只有几秒：只报特殊关和头领，说得短，也不抢别的横幅，不然横幅一直挂着，伤害面板出不来
+      if (!rapid || (!banner && (traits.length || elite))) banner = traits.length
+        ? { text: [...king, ...special.map((id) => ENEMIES[id].name)].join('＋'), sub: `${traits.map((t) => t.trait).join('＋')}：${traits.length > 1 ? '两种一起来' : traits[0].desc}`, color: traits[0].color, face: special[0], until: clock + (rapid ? RAPID : 2.8) }
+        : trait ? { text: `${elite ? ENEMIES[elite[0]].name : `第 ${e.wave} 波`} · ${SPECIALS[trait].trait}`, sub: TRAITS[trait].desc, color: SPECIALS[trait].color, until: clock + (rapid ? RAPID : 2.4) }
+        : { text: `第 ${e.wave} 波`, sub: elite && `${ENEMIES[elite[0]].name}来袭！`, color: elite ? '#ff9a7a' : undefined, until: clock + (rapid ? RAPID : 1.5) };
     }
     if (e.type === 'wave' && e.wave === HONOR.after + 1) { // 盗神在场，盗圣还不够：告诉玩家再养几个
       const { towers } = game.state;
@@ -513,9 +538,17 @@ export function startApp(platform, { hud: firstHud, seed, map } = {}) {
     remember();
   }
 
+  // 冲关时一帧里往前算很多秒。越冲越快，手机慢就少算一点，免得点“停下”没反应
+  function charge(dt) {
+    dash.at += dt;
+    const until = Date.now() + DASH.busy;
+    for (let left = dt * Math.min(DASH.fast, DASH.slow * Math.exp(dash.at * DASH.grow)); left > 0 && Date.now() < until; left -= 1) game.rush(Math.min(1, left));
+  }
+  const bare = (state) => ({ ...state, phase: 'play', enemies: [], shots: [], drops: [], zones: [], herds: [] }); // 冲关时怪闪得太快，只画自己的阵容
+
   // 真正在打的时候全速画；选难度、开宝箱、结算慢一些；暂停时画面不动，更慢。静止的画面少画，手机就不烫。榜单上有流光扫过的那两秒除外
   const still = () => ['pause', 'rank', 'help', 'ask'].includes(screen); // 对局停着
-  const paceOf = () => (still() ? (screen === 'rank' && hud.shining?.() ? 'calm' : 'still') : screen === 'menu' || (game.state.phase !== 'play' && reveal >= 1) ? 'calm' : 'full');
+  const paceOf = () => (still() ? (screen === 'rank' && hud.shining?.() ? 'calm' : 'still') : ['menu', 'rush'].includes(screen) || (game.state.phase !== 'play' && reveal >= 1) ? 'calm' : 'full');
   function frame(now) {
     if (!pacer.due(now, paceOf())) { platform.requestFrame(frame); return; }
     const dt = lastFrame ? Math.min(0.1, (now - lastFrame) / 1000) : 0;
@@ -533,11 +566,15 @@ export function startApp(platform, { hud: firstHud, seed, map } = {}) {
         if (Math.ceil(ready - dt) < Math.ceil(ready)) audio.play('tap');
         ready = Math.max(0, ready - dt);
       }
-      const step = still() || counting ? 0 : dt * (screen === 'play' && !hud.tapOnly ? speed : 1);
+      const rushing = screen === 'rush';
+      if (rushing) charge(dt);
+      const step = still() || counting || rushing ? 0 : dt * (screen === 'play' && !hud.tapOnly ? speed : 1);
       if (step && !waiting) game.update(step);
       if (screen === 'menu' && game.state.phase !== 'play') game = game.state.phase === 'relic' ? (game.pickRelic(0), game) : demo();
       let marked = false;
       for (const e of game.takeEvents()) {
+        if (rushing && e.type !== 'end') { if (e.type === 'relic') dash.relic = e.id; if (e.type === 'fuse') announce(e); continue; } // 合出来的隐藏卡照样记进图鉴
+        if (rushing) screen = 'play'; // 守不住了，去结算
         scene.onEvent(e);
         marked ||= e.type === 'wave';
         if (screen === 'menu') continue; // 演示不出声，也不记纪录
@@ -552,9 +589,10 @@ export function startApp(platform, { hud: firstHud, seed, map } = {}) {
       if (marked) keep(); // 每波开始存一次，万一闪退，最多退回这一波的开头
       if (drag && game.state.phase !== 'play') { drag = null; down = null; focus = NONE; } // 拖到一半出宝箱或打完了
       if (screen === 'play' && !counting) coach();
-      hud.draw(game, { screen, focus, drag, grow, clock, message: message || (counting ? null : tip), dealt: clock - dealtAt, banner, records, runs, rank, help, speed, muted, music, chart, reveal, record, far, leaving, known: found, half: held && held.state, asking, away, ready, seat: seatWord() });
-      scene.render(game.state, counting ? dt : step, hud.aim?.(game, focus) || focus);
-      prepareAhead(screen === 'play' && game.state.phase === 'play' ? 3 : 18);
+      hud.draw(game, { screen, focus, drag, grow, clock, message: message || (counting ? null : tip), dealt: clock - dealtAt, banner, records, runs, rank, help, speed, muted, music, chart, reveal, record, far, leaving, known: found, half: held && held.state, asking, away, ready, daring, dash, seat: seatWord() });
+      if (screen === 'rush') scene.render(bare(game.state), dt, NONE);
+      else scene.render(game.state, counting ? dt : step, hud.aim?.(game, focus) || focus, counting ? dt : Math.min(step, dt * CALM));
+      if (screen !== 'rush') prepareAhead(screen === 'play' && game.state.phase === 'play' ? 3 : 18);
     }
     platform.requestFrame(frame);
   }
@@ -597,7 +635,7 @@ export function startApp(platform, { hud: firstHud, seed, map } = {}) {
     for (const [id, r] of Object.entries(readBests(late))) bests[id] = topOf(bests[id], r);
     found = HIDDEN_IDS.filter((id) => found.includes(id) || readFound(late).includes(id));
     if (touched) { remember(); return; }
-    speed = late?.speed === 2 ? 2 : 1;
+    speed = speedOf(late);
     if (MAPS[late?.map] && screen === 'menu' && late.map !== place) { place = late.map; open(demo(), 'menu'); }
   }
 
