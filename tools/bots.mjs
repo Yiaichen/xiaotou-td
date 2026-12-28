@@ -178,7 +178,10 @@ function thiefFarm(g, count) {
 }
 
 // 盗圣流：最接近真人的打法。输出刚好够用时，钱全拿去把 3 个小偷养到盗圣，一直不卖；宝箱挑赚钱和加攻击的
-const CHESTS = ['fusion', 'extraCoin', 'steal', 'atk', 'haste', 'bounty', 'crit', 'craft', 'cheapPop', 'purse', 'range'];
+// 开箱时先拿哪张。前 KEEP 张见到就拿，都没有就先换一批
+const CHESTS = ['fusion', 'might', 'swift', 'goldrain', 'legion', 'treasure', 'power', 'gale', 'army', 'extraCoin', 'steal', 'drill', 'popPlus', 'atk', 'haste', 'bounty', 'mentor', 'encore', 'combo', 'crit',
+  'blaze', 'elite', 'craft', 'sweep', 'hourglass', 'comeback', 'cheapPop', 'snack', 'purse', 'plain', 'range', 'spark', 'edge', 'clover', 'shoes', 'pierce', 'interest', 'wage', 'rich', 'trophy', 'heavy', 'tip', 'scope', 'mud', 'opener', 'king'];
+const KEEP = 16;
 const SWEEP = { archer: 1.9, alchemist: 1.6, snowman: 1.5, flamedancer: 2.6, lightning: 2.6, meteor: 2.2, king: 1.9, thunderlord: 2.2, frostdragon: 1.9, crossbow: 1.9, dragonling: 1.9, knifer: 1.7 }; // 一次能打到几个怪，粗估
 const strength = (id, level) => { const u = UNITS[id]; return u.dmg * u.rate * u.power[level] * (SWEEP[id] || 1.2) * (u.role === 'support' ? 0.6 : 1); };
 function saints(g) {
@@ -218,6 +221,7 @@ function saints(g) {
   });
   const best = options.sort((a, b) => b.rate - a.rate)[0];
   if (best && state.gold >= best.price) { best.run(); return; }
+  if (thieves.length === 3 && thieves.every((o) => o.level > 3) && g.chestPrice() <= state.gold * 0.5) { g.buyChest(); return; } // 小偷都养成了，闲钱买宝箱
   const price = g.refreshPrice();
   const hunting = thieves.length < 3 && seat < 0 && state.wave < 6;
   if ((price === 0 && thieves.length === 3) || (hunting && price <= state.gold * 0.4) || (state.wave > 6 && price <= state.gold * 0.25)) g.refresh();
@@ -226,7 +230,7 @@ saints.chest = (g) => { // 三个都不值得拿就换一批
   const { relicOffer, relicRerolls } = g.state;
   const rank = (id) => (CHESTS.includes(id) ? CHESTS.indexOf(id) : 99);
   const best = relicOffer.reduce((a, id, i) => (rank(id) < rank(relicOffer[a]) ? i : a), 0);
-  if (rank(relicOffer[best]) > 6 && relicRerolls) g.rerollRelics(); else g.pickRelic(best);
+  if (rank(relicOffer[best]) >= KEEP && relicRerolls) g.rerollRelics(); else g.pickRelic(best);
 };
 
 export const BOTS = {

@@ -1,5 +1,4 @@
-// 对局规则、怪物、波次、宝箱。单位数值在 units.js，地图在 maps.js。
-import { saintsIn } from './units.js';
+// 对局规则、怪物、波次。单位数值在 units.js，地图在 maps.js，宝箱在 relics.js。
 
 export const STEP = 1 / 30;
 
@@ -19,7 +18,8 @@ export const RULES = {
   firstWaveDelay: 8,
   waveInterval: 18,
   specialEvery: 3, // 每几波一个特殊怪关卡，打完开宝箱
-  relicRerolls: 1, // 每次开宝箱可以免费换几批
+  relicRerolls: 1, // 打完特殊怪送的宝箱可以免费换几批，花钱买的不能换
+  chestPrice: 500, // 花金币买宝箱，第一次的价格。之后每次翻倍：500、1000、2000、4000……过波不重置
   moveEvery: 60, // 同一个单位隔几秒才能再移动一次（对局里的时间，加速时跟着变快）
   critChance: 5,
   critDamage: 2,
@@ -221,59 +221,6 @@ export function waveBeyond(wave, over) {
   return wave % 10 === 0 ? [groups[0], ['boss', Math.min(4, 1 + Math.floor(over / 20)), 2.5]] : groups; // 大王来的那波少带一半随从
 }
 export const lastWaveOf = (mode) => (MODES[mode].endless ? Infinity : MODES[mode].waves.length);
-
-// 宝箱效果。stack：可以重复拿，效果叠加，最多拿几次（几率到头的就不再出）；v：说明里的 {v}，按拿到时的局面算。
-// 说明分两行，每行最多 8 个汉字宽。数值写在 game.js 用到的地方，改的时候两边一起改
-export const RELICS = {
-  // 金币和人手
-  steal: { name: '满载而归', desc: '每次偷金币\n25% 机会翻倍', stack: 4 },
-  extraCoin: { name: '巧手', desc: '每次偷金币\n多拿 1 枚', stack: Infinity },
-  purse: { name: '金币袋', desc: '立刻得到\n{v} 金币', stack: Infinity, v: ({ wave }) => 100 + 40 * wave },
-  popPlus: { name: '扩编', desc: '人口上限\n立刻 +2', stack: Infinity },
-  cheapPop: { name: '招兵令', desc: '加人口价格\n-30%' },
-  cheapRefresh: { name: '人脉', desc: '刷新塔卡\n价格减半' },
-  freeRefresh: { name: '新面孔', desc: '再送 2 次\n免费刷新', stack: Infinity },
-  luck: { name: '慧眼识人', desc: '更容易刷出\n金色和红色' },
-  bounty: { name: '悬赏令', desc: '打怪金币\n+40%' },
-  interest: { name: '聚宝盆', desc: '每波开始时\n金币 +10%' },
-  craft: { name: '巧匠', desc: '升级单位\n便宜 15%' },
-  refund: { name: '原价退换', desc: '卖出单位\n退回 90% 金币' },
-
-  // 盗圣
-  fusion: { name: '三圣归一', desc: '3 个盗圣合成\n盗神，现有 {v} 个', v: ({ towers }) => saintsIn(towers).length }, // 没凑齐先留着，凑齐自动合成
-
-  // 全队变强
-  atk: { name: '磨刀石', desc: '全体攻击\n+15%', stack: Infinity },
-  haste: { name: '急行军', desc: '全体攻速\n+12%', stack: Infinity },
-  combo: { name: '连击', desc: '攻击时 15% 机会\n再打一次', stack: 5 },
-  plain: { name: '平民英雄', desc: '白卡和蓝卡\n攻击 +35%' },
-  team: { name: '团队精神', desc: '每个激活的羁绊\n全体攻击 +4%' },
-  space: { name: '少而精', desc: '每两个空石台\n全体攻击 +3%' },
-  trophy: { name: '战利品墙', desc: '每打倒 40 个怪\n全体攻击 +3%' },
-  rich: { name: '财大气粗', desc: '钱越多攻击越高\n最多 +30%' }, // 每 100 金币 +3%
-  range: { name: '鹰眼', desc: '全体射程\n+12%' },
-  mana: { name: '蓝水晶', desc: '全体回蓝速度\n+30%', stack: Infinity },
-  charge: { name: '蓄势待发', desc: '每波开始时\n技能蓝量补满' },
-  crit: { name: '会心一击', desc: '全体暴击率\n+10%', stack: 9 },
-  powder: { name: '加料火药', desc: '爆炸范围\n+20%' },
-
-  // 对付怪
-  pierce: { name: '破甲弹', desc: '所有怪护甲\n-15' },
-  frostbite: { name: '冻伤', desc: '减速或冰冻的怪\n多受 25% 伤害' },
-  venom: { name: '浓缩药粉', desc: '中毒和灼烧\n伤害 +50%' },
-  finisher: { name: '乘胜追击', desc: '生命不到三成的怪\n多受 30% 伤害' },
-  king: { name: '擒王', desc: '对头领和大王\n伤害 +30%', stack: Infinity },
-  firecracker: { name: '连环爆竹', desc: '每打倒 5 个怪\n最后那个会爆炸' },
-  mud: { name: '泥泞小路', desc: '所有怪移速\n-10%' },
-  cold: { name: '寒潮', desc: '每 20 秒冻住\n全场怪 1.5 秒' },
-
-  // 守宝库
-  repair: { name: '加固宝库', desc: '宝库生命\n+5', stack: Infinity },
-  mason: { name: '修补匠', desc: '每波开始时\n宝库生命 +1' },
-  lock: { name: '大铁锁', desc: '每波挡住第一个\n漏进来的小怪' },
-};
-export const relicDesc = (id, state) => RELICS[id].desc.replace('{v}', RELICS[id].v?.(state));
-export const INTEREST_CAP = 100;
 
 // 按本局偷到的金币给称号，从低到高。color 是称号在界面上的颜色
 export const TITLES = [

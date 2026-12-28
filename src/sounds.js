@@ -58,6 +58,7 @@ const BLAST = {
 };
 const PITCH = [0, 2, 4, 7, 9, 12, 14, 16]; // 五声音阶，连续偷钱时一级一级往上走
 const step = (n) => 2 ** (n / 12);
+const treat = (best) => (best === 4 ? [{ name: 'fuse-honor', delay: 0.6 }] : best === 3 ? [{ name: 'synergy', rate: step(5), delay: 0.6 }] : []); // 宝箱翻出金卡、红卡
 const vary = (depth) => 1 + (Math.random() - 0.5) * depth; // 每次音高差一点，连着响不呆板
 
 // 返回 (事件, 当前秒数) => [{ name, rate, delay }]。每个事件类型都要列出来，不出声的写空数组
@@ -107,9 +108,10 @@ export function createCues() {
     move: () => [{ name: 'refresh', rate: step(5) }, { name: 'build-white', rate: step(3), delay: 0.34 }], // 跳起、落地
     refresh: () => [{ name: 'refresh' }],
     pop: () => [{ name: 'pop' }],
-    relicOffer: () => [{ name: 'relic-offer' }],
+    relicOffer: (e) => [...(e.bought ? [{ name: 'sell' }] : []), { name: 'relic-offer' }, ...treat(e.best)], // 买的先响一声金币
     relic: () => [{ name: 'relic' }],
-    relicReroll: () => [{ name: 'refresh' }, { name: 'relic-offer', rate: step(2), delay: 0.12 }],
+    relicReroll: (e) => [{ name: 'refresh' }, { name: 'relic-offer', rate: step(2), delay: 0.12 }, ...treat(e.best)],
+    comeback: () => [{ name: 'fuse-hidden' }], // 东山再起
     cold: () => [{ name: 'cast-frostNova' }], // 寒潮
     guard: () => [{ name: 'shield-break', rate: step(-5) }], // 大铁锁挡住一个
   };

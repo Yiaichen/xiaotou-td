@@ -93,6 +93,8 @@ export function startApp(platform, { hud: firstHud, seed, map } = {}) {
   let guided = platform.inline || !!saved?.guided || runs.length > 0; // 看过开局的玩法说明了。inline 的平台没有这一页
   let help = null; // 玩法说明：{ page, tag, from: 从哪个画面来的, start: 看完直接开始哪个难度 }
   let dealtAt = -1; // 上次换卡的时刻
+  let offeredAt = -9; // 宝箱的三张卡什么时候摆出来的
+  let taken = null; // 刚挑的是第几张、什么时候挑的
   let banner = null;
   let grow = 0; // 单位头顶按钮弹出来的进度
   let reveal = 1; // 结算画面出场的进度
@@ -374,6 +376,7 @@ export function startApp(platform, { hud: firstHud, seed, map } = {}) {
     relic: ({ index }) => say(game.pickRelic(index)),
     reroll: () => say(game.rerollRelics()),
     pop: () => say(game.buyPop()),
+    chest: () => { if (say(game.buyChest())) focus = NONE; },
     refresh: () => { if (say(game.refresh())) focus = NONE; },
     upgrade: () => say(game.upgrade(focus.pad)), // 升完按钮还在，可以接着点
     sell: () => { if (say(game.sell(focus.pad))) focus = NONE; },
@@ -460,6 +463,7 @@ export function startApp(platform, { hud: firstHud, seed, map } = {}) {
   }
 
   function announce(e) {
+    if (e.type === 'comeback') banner = { text: '东山再起！', sub: '怪都赶回了传送门，宝库恢复 20 点生命', color: '#ffb08a', until: clock + 2.4 };
     if (e.type === 'wave') {
       const { groups, special, trait } = game.state.plan[e.wave - 1];
       const elite = groups.find(([type]) => type === 'boss') || groups.find(([type]) => ENEMIES[type].elite);
@@ -585,11 +589,13 @@ export function startApp(platform, { hud: firstHud, seed, map } = {}) {
         if (note) message = { ...note, at: clock };
         if (e.type === 'fuse' && e.from.includes(focus.pad)) { focus = NONE; if (drag) down = drag = null; } // 选中的那个合进去了
         if (e.type === 'refresh') dealtAt = clock;
+        if (e.type === 'relicOffer' || e.type === 'relicReroll') offeredAt = clock;
+        if (e.type === 'relic') taken = { index: e.index, at: clock };
       }
       if (marked) keep(); // 每波开始存一次，万一闪退，最多退回这一波的开头
       if (drag && game.state.phase !== 'play') { drag = null; down = null; focus = NONE; } // 拖到一半出宝箱或打完了
       if (screen === 'play' && !counting) coach();
-      hud.draw(game, { screen, focus, drag, grow, clock, message: message || (counting ? null : tip), dealt: clock - dealtAt, banner, records, runs, rank, help, speed, muted, music, chart, reveal, record, far, leaving, known: found, half: held && held.state, asking, away, ready, daring, dash, seat: seatWord() });
+      hud.draw(game, { screen, focus, drag, grow, clock, message: message || (counting ? null : tip), dealt: clock - dealtAt, banner, records, runs, rank, help, speed, muted, music, chart, reveal, record, far, leaving, known: found, half: held && held.state, asking, away, ready, daring, dash, seat: seatWord(), offered: clock - offeredAt, taken: taken && { index: taken.index, past: clock - taken.at } });
       if (screen === 'rush') scene.render(bare(game.state), dt, NONE);
       else scene.render(game.state, counting ? dt : step, hud.aim?.(game, focus) || focus, counting ? dt : Math.min(step, dt * CALM));
       if (screen !== 'rush') prepareAhead(screen === 'play' && game.state.phase === 'play' ? 3 : 18);

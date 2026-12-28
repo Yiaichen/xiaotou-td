@@ -14,7 +14,7 @@ export const HOW = [
   { icon: 'up', title: '升级、移动、卖出', text: `点单位弹出按钮。升级会变强、变样；也能按住拖到空石台，每个 ${RULES.moveEvery} 秒能移一次。` },
   { icon: 'pop', title: '加人口', text: `每个单位都占人口：${pops}。满了就加人口，或者卖掉几个。` },
   { icon: 'refresh', title: '刷新塔卡', text: '换一手新卡，第一次免费。波次越往后，金卡和红卡越多。' },
-  { icon: 'chest', title: '开宝箱', text: `每 ${every} 波来一次特殊怪，打完就能开宝箱，三个里挑一个。` },
+  { icon: 'chest', title: '开宝箱', text: `每 ${every} 波打完特殊怪送一个，三张卡挑一张。也能花金币买，${RULES.chestPrice} 起，每次翻倍。` },
 ];
 
 const kinds = (key) => Object.keys(SYNERGIES).filter((tag) => UNIT_IDS.some((id) => UNITS[id][key] === tag));

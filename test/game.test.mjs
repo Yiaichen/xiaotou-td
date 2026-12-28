@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { MANA, createGame, countSynergies, createPlan, planWaves } from '../src/core/game.js';
 import { FIRST_MAP, MAPS, padDistance, pointAt, roadDistance } from '../src/core/maps.js';
 import { LOOKS, kitOf, placePieces } from '../src/view/models/scenery.js';
-import { RULES, MODES, SPECIALS, TRAITS, ENEMIES, RELICS, lastWaveOf, nextTitle, titleFor } from '../src/core/config.js';
+import { RULES, MODES, SPECIALS, TRAITS, ENEMIES, lastWaveOf, nextTitle, titleFor } from '../src/core/config.js';
+import { RELICS } from '../src/core/relics.js';
 import { FUSED, UNITS, UNIT_IDS, RARITY, SYNERGIES, THRESHOLDS, describeSkill, maxLevel, nameAt, rangeAt } from '../src/core/units.js';
 import { PASSIVES, ACTIVES, AURAS } from '../src/core/skills.js';
 

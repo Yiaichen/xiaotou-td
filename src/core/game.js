@@ -1,5 +1,6 @@
 // 对局规则。不依赖画面和平台：画面读 state、消费 events，操作走返回的方法。
-import { STEP, RULES, ODDS, ENEMIES, SPECIALS, TRAITS, MODES, RELICS, INTEREST_CAP, lastWaveOf, waveBeyond } from './config.js';
+import { STEP, RULES, ODDS, ENEMIES, SPECIALS, TRAITS, MODES, lastWaveOf, waveBeyond } from './config.js';
+import { HONOR_CARDS, HONOR_CHANCE, INTEREST_CAP, QUALITIES, RELICS, canLearn, isStrong } from './relics.js';
 import { FIRST_MAP, MAPS, pointAt } from './maps.js';
 import { UNITS, UNIT_IDS, SYNERGIES, THRESHOLDS, FUSED, GROW, HONOR, fusedOf, grown, maxLevel, rangeAt, atLimit, isHonor, isHidden, isRipe, fusionOf, partnersOf, saintsIn } from './units.js';
 import { ACTIVES, AURAS, PASSIVES } from './skills.js';
@@ -14,6 +15,8 @@ const MOST = 0.4; // 一帧最多往前算几秒。4 倍速、一秒 10 帧时�
 const HOP = 0.4; // 移动时跳过去要几秒，落地才出手
 const AHEAD = 6; // 无尽模式总是提前排好几波，界面要预告
 const TROPHY_EVERY = 40; // 战利品墙：每打倒几个怪算一次
+const TIP = { every: 10, gold: 20 }; // 拾金：每打倒几个怪给多少
+const SECOND_LIFE = 20; // 东山再起：恢复到多少生命
 const RARITIES = ['white', 'blue', 'gold', 'red'];
 
 export function makeRng(seed) {
@@ -146,13 +149,18 @@ export function createGame(seed = 1, mode = 'easy', mapId = FIRST_MAP, saved = n
     relics: {},
     relicOffer: null,
     relicRerolls: 0, // 这次开宝箱还能换几批
-    relicTaken: 0,
+    relicTaken: 0, // 打完特殊怪送的开过几个
+    relicBought: false, // 正在开的这个是不是花钱买的
+    chestsBought: 0, // 整局买过几个宝箱
     coldT: 0, // 寒潮：离下次冰冻还有几秒
     lockWave: 0, // 大铁锁：最近一次用掉是第几波
+    comebacks: 0, // 东山再起用掉了几次
   };
   let hush = false; // 正在冲关：画面跟不上，只报要紧的事
   const emit = (type, data) => { if (!hush || ['end', 'relic', 'fuse'].includes(type)) events.push({ type, ...data }); };
   const relic = (id) => state.relics[id] || 0;
+  // 拿到的卡给某一项一共加多少。kind：add 是全队的，own 是盗亦有道自己的
+  const bonus = (stat, kind = 'add') => Object.keys(state.relics).reduce((n, id) => n + (RELICS[id][kind]?.[stat] || 0) * relic(id), 0);
   const at = (t) => ({ x: map.pads[t.pad][0], z: map.pads[t.pad][1] });
   const togo = (e) => map.tracks[e.route].length - e.d; // 离宝库还有多远
   const nearest = (a, b) => togo(a) - togo(b);
@@ -201,7 +209,9 @@ export function createGame(seed = 1, mode = 'easy', mapId = FIRST_MAP, saved = n
     dirty = false;
     state.synergies = countSynergies(units().map((t) => t.type));
     const auraK = 1 + synergy('support') / 100;
-    const teamAtk = 15 * relic('atk') + (state.towers.some(isHonor) ? HONOR.team : 0)
+    const team = Object.fromEntries(['atk', 'haste', 'range', 'crit', 'critDamage', 'splash', 'mana', 'discount'].map((stat) => [stat, bonus(stat)]));
+    const own = Object.fromEntries(['atk', 'haste', 'range'].map((stat) => [stat, bonus(stat, 'own')]));
+    const teamAtk = team.atk + (state.towers.some(isHonor) ? HONOR.team : 0)
       + 4 * relic('team') * state.synergies.filter((s) => s.tier).length
       + 3 * relic('space') * Math.floor(state.towers.filter((t) => !t).length / 2)
       + 3 * relic('trophy') * Math.floor(state.kills / TROPHY_EVERY);
@@ -214,16 +224,16 @@ export function createGame(seed = 1, mode = 'easy', mapId = FIRST_MAP, saved = n
         best[stat] = Math.max(best[stat] || 0, talentValue(o) * auraK);
       }
       const pct = (...list) => 1 + list.reduce((a, b) => a + (b || 0), 0) / 100;
-      const range = rangeAt(t.type, t.level) * pct(12 * relic('range'));
+      const mine = isHonor(t) ? own : {}; // 专属卡在别的加成上面再乘，写多少就是多少
       t.s = {
-        atk: def.dmg * def.power[t.level] * pct(best.atk, synergy('kingdom'), teamAtk, def.pop <= 2 ? 35 * relic('plain') : 0),
-        haste: pct(best.haste, 12 * relic('haste')),
-        range,
-        crit: (RULES.critChance + (best.crit || 0) + 10 * relic('crit') + (def.roles.includes('archer') ? synergy('archer') : 0)) / 100,
-        critDamage: RULES.critDamage + synergy('assassin') / 100,
-        splash: pct(synergy('gunner'), 20 * relic('powder')),
-        mana: pct(synergy('mage'), 30 * relic('mana')),
-        discount: Math.min(0.6, ((best.discount || 0) + 15 * relic('craft')) / 100),
+        atk: def.dmg * def.power[t.level] * pct(best.atk, synergy('kingdom'), teamAtk, def.pop <= 2 ? 35 * relic('plain') : 0, isStrong(t.type) ? 25 * relic('elite') : 0) * pct(mine.atk),
+        haste: pct(best.haste, team.haste) * pct(mine.haste),
+        range: rangeAt(t.type, t.level) * pct(team.range) * pct(mine.range),
+        crit: (RULES.critChance + (best.crit || 0) + team.crit + (def.roles.includes('archer') ? synergy('archer') : 0)) / 100,
+        critDamage: RULES.critDamage + (synergy('assassin') + team.critDamage) / 100,
+        splash: pct(synergy('gunner'), team.splash),
+        mana: pct(synergy('mage'), team.mana),
+        discount: Math.min(0.6, ((best.discount || 0) + team.discount) / 100),
       };
     }
   }
@@ -412,32 +422,73 @@ export function createGame(seed = 1, mode = 'easy', mapId = FIRST_MAP, saved = n
     return ok();
   }
 
-  // 随机三个效果。不能叠加的拿过就不再出；人口买满了，招兵令也不出
-  function drawRelics(skip = []) {
-    const useful = (id) => relic(id) < (RELICS[id].stack || 1) && (id !== 'cheapPop' || popPrice() !== null);
-    const options = Object.keys(RELICS).filter((id) => useful(id) && !skip.includes(id));
-    return Array.from({ length: 3 }, () => options.splice(Math.floor(rng() * options.length), 1)[0]);
+  const chestPrice = () => RULES.chestPrice * 2 ** state.chestsBought;
+  function buyChest() {
+    if (!playing()) return fail('现在不能买宝箱');
+    const price = chestPrice();
+    if (!pay(price)) return poor(price);
+    state.chestsBought += 1;
+    offerRelics(true);
+    return ok();
   }
-  function offerRelics() {
+
+  // 抽一张效果卡：先按固定的概率抽质量，再在这一档里随机。拿满的、现在用不上的不出
+  function drawRelic(taken) {
+    const useful = (id) => !taken.includes(id) && relic(id) < (RELICS[id].stack || 1) && (RELICS[id].when?.(state) ?? true) && (id !== 'cheapPop' || popPrice() !== null);
+    const any = (ids) => {
+      let r = rng() * ids.reduce((n, id) => n + (RELICS[id].often || 1), 0);
+      return ids.find((id) => (r -= RELICS[id].often || 1) < 0) ?? ids.at(-1);
+    };
+    const own = HONOR_CARDS.filter(useful); // 盗亦有道在场才有
+    if (own.length && rng() * 100 < HONOR_CHANCE) return any(own);
+    const ranks = Object.keys(QUALITIES);
+    let r = rng() * ranks.reduce((n, q) => n + QUALITIES[q].weight, 0);
+    const rank = Math.max(0, ranks.findIndex((q) => (r -= QUALITIES[q].weight) < 0));
+    // 这一档拿光了就往下一档找，再没有才往上找
+    for (const q of [...ranks.slice(0, rank + 1).reverse(), ...ranks.slice(rank + 1)]) {
+      const list = Object.keys(RELICS).filter((id) => RELICS[id].quality === q && !RELICS[id].own && useful(id));
+      if (list.length) return any(list);
+    }
+    return null;
+  }
+  function drawRelics(skip = []) {
+    const out = [];
+    while (out.length < 3) out.push(drawRelic([...skip, ...out]));
+    return out;
+  }
+  const bestOf = (ids) => Math.max(...ids.map((id) => Object.keys(QUALITIES).indexOf(RELICS[id].quality))); // 最好的一张是第几档，0 是白
+  function offerRelics(bought = false) {
     state.relicOffer = drawRelics();
-    state.relicRerolls = RULES.relicRerolls;
+    state.relicBought = bought;
+    state.relicRerolls = bought ? 0 : RULES.relicRerolls;
     state.phase = 'relic';
-    emit('relicOffer', {});
+    emit('relicOffer', { best: bestOf(state.relicOffer), bought });
   }
   // 三个都不想要就换一批，换出来的和刚才的不重复
   function rerollRelics() {
     if (state.phase !== 'relic') return fail('现在没有宝箱');
-    if (!state.relicRerolls) return fail('这次已经换过了');
+    if (!state.relicRerolls) return fail(state.relicBought ? '买来的宝箱不能换' : '这次已经换过了');
     state.relicRerolls -= 1;
     state.relicOffer = drawRelics(state.relicOffer);
-    emit('relicReroll', {});
+    emit('relicReroll', { best: bestOf(state.relicOffer) });
     return ok();
+  }
+  // 随机几个没满级的单位免费升一级
+  function teach(count) {
+    const list = units().filter(canLearn);
+    for (let n = Math.min(count, list.length); n > 0; n--) levelUp(list.splice(Math.floor(rng() * list.length), 1)[0].pad, 0);
   }
   // 拿到时立刻生效的，其余的在用到的地方看 relic(id)
   const ON_TAKE = {
+    snack() { state.popCap += 1; },
     popPlus() { state.popCap += 2; },
+    army() { state.popCap += 4; },
+    legion() { state.popCap += 8; },
     repair() { state.lives += 5; },
     purse() { state.gold += RELICS.purse.v(state); },
+    treasure() { state.gold += RELICS.treasure.v(state); },
+    mentor: () => teach(2),
+    drill: () => teach(Infinity),
     freeRefresh() { state.freeRefreshes += 2; },
     cold() { state.coldT = 8; }, // 第一次等怪出来得差不多了再冻
     fusion: () => tryFuse(),
@@ -447,7 +498,7 @@ export function createGame(seed = 1, mode = 'easy', mapId = FIRST_MAP, saved = n
     if (state.phase !== 'relic' || !state.relicOffer[index]) return fail('现在没有宝箱');
     const id = state.relicOffer[index];
     state.relics[id] = relic(id) + 1;
-    state.relicTaken += 1;
+    if (!state.relicBought) state.relicTaken += 1; // 买的不占送的那一次
     ON_TAKE[id]?.();
     state.relicOffer = null;
     state.phase = 'play';
@@ -471,7 +522,7 @@ export function createGame(seed = 1, mode = 'easy', mapId = FIRST_MAP, saved = n
   }
   function steal(t, e, base) {
     const twice = rng() < 0.25 * relic('steal');
-    const gold = earn((base + relic('extraCoin')) * (twice ? 2 : 1) * (fusedOf(t)?.gold || 1), 'steal');
+    const gold = earn((base + relic('extraCoin')) * (twice ? 2 : 1) * (relic('goldrain') ? 2 : 1) * (fusedOf(t)?.gold || 1), 'steal');
     state.stolen += gold;
     emit('steal', { pad: t.pad, x: e.x, z: e.z, gold, twice });
   }
@@ -490,7 +541,9 @@ export function createGame(seed = 1, mode = 'easy', mapId = FIRST_MAP, saved = n
     e.hp = 0;
     state.kills += 1;
     if (by) grow(by);
-    const gold = e.gold ? earn(e.gold, 'kill') : 0;
+    const tip = state.kills % TIP.every === 0 ? TIP.gold * relic('tip') : 0;
+    state.gold += tip;
+    const gold = tip + (e.gold ? earn(e.gold, 'kill') : 0);
     emit('die', { x: e.x, z: e.z, enemy: e.type, gold });
     if (relic('trophy') && state.kills % TROPHY_EVERY === 0) dirty = true;
     if (relic('firecracker') && state.kills % 5 === 0) later(0.1, () => boom(e));
@@ -532,6 +585,7 @@ export function createGame(seed = 1, mode = 'easy', mapId = FIRST_MAP, saved = n
       if (state.buffs.dmg.t > 0) dmg *= 1 + state.buffs.dmg.k;
       if (e.markT > 0) dmg *= 1 + e.markK;
       if (relic('frostbite') && chilled(e)) dmg *= 1.25;
+      if (relic('opener') && e.hp >= e.maxHp) dmg *= 1.4;
       if (e.hp < e.maxHp * 0.3) dmg *= 1 + 0.3 * relic('finisher');
       if (e.elite) dmg *= 1 + 0.3 * relic('king');
       if (relic('rich')) dmg *= 1 + Math.min(30, Math.floor(state.gold / 100) * 3) / 100;
@@ -542,9 +596,13 @@ export function createGame(seed = 1, mode = 'easy', mapId = FIRST_MAP, saved = n
       }
       if (by?.s && rng() < by.s.crit) { dmg *= by.s.critDamage; emit('crit', { x: e.x, z: e.z, amount: Math.round(dmg) }); }
     }
+    wound(e, dmg, by);
+  }
+  // 扣生命。一网打尽：小怪剩得不多就直接倒下
+  function wound(e, dmg, by) {
     credit(by, Math.min(dmg, e.hp));
     e.hp -= dmg;
-    if (e.hp <= 0) slay(e, by);
+    if (e.hp <= 0 || (relic('sweep') && !e.elite && e.hp < e.maxHp * 0.15)) slay(e, by);
   }
 
   function slow(e, k, time) {
@@ -584,10 +642,10 @@ export function createGame(seed = 1, mode = 'easy', mapId = FIRST_MAP, saved = n
     const v = talentValue(t);
     const dmg = t.s.atk * power * (p?.power && !skill ? p.power(api, t, e, v) : 1) + (p?.extra && !skill ? p.extra(api, t) : 0);
     if (p?.hit && !skill) p.hit(api, t, e, v, dmg, look);
-    const flame = synergy('flame');
+    const flame = synergy('flame') + 20 * relic('blaze');
     if (flame) burn(e, dmg * flame / 100, 2, t);
     hurt(e, dmg, { by: t });
-    const storm = synergy('storm');
+    const storm = synergy('storm') + 8 * relic('spark');
     if (storm && !skill && rng() < storm / 100) chainLightning(t, e, 3, 0.8, true);
   }
 
@@ -698,7 +756,7 @@ export function createGame(seed = 1, mode = 'easy', mapId = FIRST_MAP, saved = n
         t.mana = Math.min(MANA, t.mana + (MANA / skill.cd) * t.s.mana * STEP);
         const { v: force, n } = isHidden(t.type) ? grown(skill, t.kills) : { v: valueOf(t, skill) };
         if (t.mana >= MANA && ACTIVES[skill.id](api, t, force, n) !== false) {
-          t.mana = 0;
+          t.mana = relic('encore') && rng() < 0.4 ? MANA : 0;
           emit('cast', { pad: t.pad, unit: t.type, name: skill.name });
         }
       }
@@ -758,14 +816,11 @@ export function createGame(seed = 1, mode = 'easy', mapId = FIRST_MAP, saved = n
 
   function dot(e, dps, by) {
     if (e.dead) return;
-    const dmg = dps * STEP * (relic('venom') ? 1.5 : 1);
-    credit(by, Math.min(dmg, e.hp));
-    e.hp -= dmg;
-    if (e.hp <= 0) slay(e, by);
+    wound(e, dps * STEP * (relic('venom') ? 1.5 : 1), by);
   }
 
   function stepEnemies() {
-    const pace = (relic('mud') ? 0.9 : 1) * STEP;
+    const pace = (1 - 0.1 * relic('mud') - 0.18 * relic('hourglass')) * STEP;
     for (const e of state.enemies) {
       if (e.dead) continue;
       if (e.slowT > 0) e.slowT -= STEP;
@@ -831,6 +886,7 @@ export function createGame(seed = 1, mode = 'easy', mapId = FIRST_MAP, saved = n
     reach(state.wave + AHEAD);
     state.waveTimer = RULES.waveInterval;
     if (relic('interest')) state.gold += Math.min(INTEREST_CAP, Math.floor(state.gold * 0.1));
+    state.gold += 40 * relic('wage');
     state.lives += relic('mason');
     for (const t of units()) {
       talentOf(t)?.wave?.(t);
@@ -860,6 +916,14 @@ export function createGame(seed = 1, mode = 'easy', mapId = FIRST_MAP, saved = n
     else startWave();
   }
 
+  // 东山再起：场上的怪都赶回传送门，宝库重新有了生命
+  function comeback() {
+    state.comebacks += 1;
+    state.lives = SECOND_LIFE;
+    for (const e of state.enemies) { e.d = 0; pointAt(map, e.route, 0, e); }
+    emit('comeback', {});
+  }
+
   function step() {
     state.time += STEP;
     refreshStats();
@@ -868,6 +932,7 @@ export function createGame(seed = 1, mode = 'easy', mapId = FIRST_MAP, saved = n
     stepTowers();
     stepEffects();
     stepEnemies();
+    if (state.lives <= 0 && relic('comeback') > state.comebacks) comeback();
     if (state.lives <= 0) { state.phase = 'lost'; emit('end', { won: false }); }
     else if (state.wave >= lastWave && !state.spawns.length && !state.enemies.length) {
       state.phase = 'won';
@@ -926,8 +991,8 @@ export function createGame(seed = 1, mode = 'easy', mapId = FIRST_MAP, saved = n
   }
 
   return {
-    state, update, rush, settle, save, build, upgrade, sell, fuse, mayFuse, move, mayMove, moveWait, refresh, buyPop, pickRelic, rerollRelics,
-    popUsed, popPrice, refreshPrice, odds, upgradePrice, sellPrice,
+    state, update, rush, settle, save, build, upgrade, sell, fuse, mayFuse, move, mayMove, moveWait, refresh, buyPop, buyChest, pickRelic, rerollRelics,
+    popUsed, popPrice, refreshPrice, chestPrice, odds, upgradePrice, sellPrice,
     takeEvents() { const out = events; events = []; return out; },
   };
 }

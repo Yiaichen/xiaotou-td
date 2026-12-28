@@ -146,8 +146,8 @@ test('详情页：按钮都不小于 88 见方，和字一起都在安全区里�
     const game = busy(map);
     for (const o of t.draw(game)) assert.ok(inside(t, o), `“${o.s}” 出界 ${o.x.toFixed()},${o.y.toFixed()} ${o.size} ${o.align}，${size} ${map}`);
     const found = targets(t, game, 'play');
-    for (const kind of ['pause', 'speed', 'pop', 'refresh', 'special', 'odds', 'chart', 'card:0', 'card:5']) assert.ok(found[kind], kind);
-    wideEnough(t, found, ['pause', 'speed', 'pop', 'refresh', 'card', 'tag']);
+    for (const kind of ['pause', 'speed', 'pop', 'refresh', 'chest', 'special', 'odds', 'chart', 'card:0', 'card:5']) assert.ok(found[kind], kind);
+    wideEnough(t, found, ['pause', 'speed', 'pop', 'refresh', 'chest', 'card', 'tag']);
     for (const pad of MAPS[map].pads.keys()) if (game.state.towers[pad]) {
       const p = t.scene.project(MAPS[map].pads[pad][0], 0.5, MAPS[map].pads[pad][1]);
       assert.ok(!blocked(t, p), `${map} 第 ${pad} 个石台出界，${size}`);
@@ -177,7 +177,7 @@ test('详情页：选难度、暂停、开宝箱、结算都没有说明页、�
     wideEnough(t, stop, ['quit']);
     Object.assign(game.state, { phase: 'relic', relicOffer: ['refund', 'fusion', 'cheapPop'], relicRerolls: 1 });
     const [box, chests] = check('play', ['relic:0', 'relic:1', 'relic:2', 'reroll']);
-    assert.equal(box.filter((s) => s === '选一个宝箱').length, 1);
+    assert.equal(box.filter((s) => s === '宝箱三选一').length, 1);
     wideEnough(t, chests, ['relic', 'reroll']);
     game.state.phase = 'lost';
     const [, end] = check('play', ['again', 'menu']);

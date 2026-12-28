@@ -1,11 +1,13 @@
 // 宝箱：换一批，以及每种效果是不是真的照说明生效
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createGame } from '../src/core/game.js';
+import { createGame, loadGame } from '../src/core/game.js';
 import { FIRST_MAP, MAPS, pointAt } from '../src/core/maps.js';
-import { ENEMIES, RELICS, RULES, relicDesc } from '../src/core/config.js';
+import { ENEMIES, RULES } from '../src/core/config.js';
+import { HONOR_CARDS, HONOR_CHANCE, QUALITIES, RELICS, relicDesc } from '../src/core/relics.js';
 import { FUSED, HONOR, UNITS, describeSkill, nameAt, rangeAt } from '../src/core/units.js';
 import { createCues, SOUNDS } from '../src/sounds.js';
+import { hasArt } from '../src/view/relic-art.js';
 
 const near = (a, b, note) => assert.ok(Math.abs(a - b) < 1e-6 * Math.max(1, Math.abs(b)), `${note || ''} ${a} 应该是 ${b}`);
 function take(g, ...ids) {
@@ -74,7 +76,7 @@ test('不能叠加的拿过不再出现；人口买满以后不出招兵令；�
   const single = Object.keys(RELICS).filter((id) => !RELICS[id].stack);
   take(g, ...single);
   const seen = new Set();
-  for (let i = 0; i < 200; i++) {
+  for (let i = 0; i < 400; i++) {
     Object.assign(g.state, { phase: 'play', relicTaken: 0, wave: 3, waveTimer: 0 });
     g.update(0.05);
     g.state.relicOffer.forEach((id) => seen.add(id));
@@ -82,9 +84,12 @@ test('不能叠加的拿过不再出现；人口买满以后不出招兵令；�
     assert.equal(new Set(g.state.relicOffer.filter((id) => RELICS[id])).size, 3);
     g.state.relicOffer.forEach((id) => seen.add(id));
   }
-  assert.deepEqual([...seen].sort(), Object.keys(RELICS).filter((id) => RELICS[id].stack).sort());
+  // 场上没有单位，名师指点、全员特训、专属卡都用不上；红卡少见，不要求每张都碰到
+  const usable = Object.keys(RELICS).filter((id) => RELICS[id].stack && !RELICS[id].when);
+  for (const id of seen) assert.ok(usable.includes(id), id);
+  for (const id of usable) if (RELICS[id].quality !== 'red') assert.ok(seen.has(id), id);
   // 能叠加但几率到头的（偷双倍、连击、暴击）拿满就不再出
-  for (const [id, k] of [['steal', 25], ['combo', 15], ['crit', 10]]) { assert.ok(RELICS[id].desc.includes(`${k}%`) && RELICS[id].stack * k <= 100, id); g.state.relics[id] = RELICS[id].stack; }
+  for (const [id, k] of [['steal', 25], ['combo', 15], ['crit', 10], ['clover', 5]]) { assert.ok(RELICS[id].desc.includes(`${k}%`) && RELICS[id].stack * k <= 100, id); g.state.relics[id] = RELICS[id].stack; }
   for (let i = 0; i < 100; i++) {
     Object.assign(g.state, { phase: 'play', relicTaken: 0, wave: 3, waveTimer: 0 });
     g.update(0.05);
@@ -99,16 +104,239 @@ test('不能叠加的拿过不再出现；人口买满以后不出招兵令；�
   }
 });
 
-test('37 种效果名字不重复，说明都是两行、放得进牌子', () => {
+test('66 种效果名字不重复，都有质量和图案，说明都是两行、放得进卡面', () => {
   const list = Object.entries(RELICS);
-  assert.equal(list.length, 37);
-  assert.equal(new Set(list.map(([, r]) => r.name)).size, 37);
+  assert.equal(list.length, 66);
+  assert.equal(new Set(list.map(([, r]) => r.name)).size, 66);
   const width = (s) => [...s].reduce((n, c) => n + (c.charCodeAt(0) > 255 ? 1 : c === ' ' ? 0.28 : c === '%' ? 0.9 : 0.6), 0) * 26;
-  for (const [id] of list) {
+  for (const [id, r] of list) {
+    assert.ok(QUALITIES[r.quality], id);
+    assert.ok(r.art === 'god' || hasArt(r.art), `${id} 没有图案 ${r.art}`);
     const lines = relicDesc(id, { wave: 27, towers: [] }).split('\n');
     assert.equal(lines.length, 2, id);
     for (const s of lines) { assert.ok(width(s) <= 208.01, `${id}「${s}」太宽`); assert.doesNotMatch(s, /\{|undefined|NaN/); }
+    for (const [, v] of Object.entries({ ...r.add, ...r.own })) assert.ok(r.desc.includes(`${v}%`), `${id} 说明和数值对不上`);
   }
+  for (const q of Object.keys(QUALITIES)) assert.ok(list.filter(([, r]) => r.quality === q && !r.own).length >= 6, `${q} 换一批都不够`);
+});
+
+test('直接给固定数量金币的都是白卡；按比例加的和多偷的不算', () => {
+  const at = (...ids) => ids.map((id) => RELICS[id].quality);
+  assert.deepEqual(at('purse', 'treasure', 'wage', 'tip'), Array(4).fill('white'));
+  assert.deepEqual(at('extraCoin', 'steal', 'bounty', 'interest', 'goldrain'), ['green', 'blue', 'blue', 'blue', 'red']);
+});
+
+test('买宝箱：500 起，每买一次翻倍，过波不重置；不能换一批，也不占打完特殊怪送的那次', () => {
+  const g = createGame(3, 'hell');
+  Object.assign(g.state, { wave: 2, waveTimer: 9999, gold: 499 });
+  const poor = g.buyChest();
+  assert.deepEqual([poor.ok, poor.need, g.state.gold, g.state.phase], [false, 'gold', 499, 'play']);
+  g.state.gold = 1e6;
+  let left = 1e6;
+  for (const price of [500, 1000, 2000, 4000, 8000, 16000]) {
+    assert.equal(g.chestPrice(), price);
+    g.takeEvents();
+    assert.ok(g.buyChest().ok);
+    left -= price;
+    assert.deepEqual([g.state.gold, g.state.phase, g.state.relicOffer.length], [left, 'relic', 3]);
+    assert.equal(g.takeEvents().find((e) => e.type === 'relicOffer').bought, true);
+    const offer = [...g.state.relicOffer];
+    assert.equal(g.rerollRelics().ok, false, '买的不能换');
+    assert.equal(g.buyChest().ok, false, '开着一个的时候不能再买');
+    assert.deepEqual(g.state.relicOffer, offer);
+    offer[0] = g.state.relicOffer[0] = 'repair';
+    assert.ok(g.pickRelic(0).ok);
+    assert.equal(g.state.phase, 'play');
+  }
+  assert.deepEqual([g.state.relics.repair, g.state.relicTaken, g.state.chestsBought], [6, 0, 6]);
+  // 第 3 波打完，送的那个照样来，还能换一批
+  Object.assign(g.state, { wave: 3, waveTimer: 0 });
+  g.update(0.05);
+  assert.deepEqual([g.state.phase, g.state.relicBought, g.state.relicRerolls], ['relic', false, 1]);
+  assert.ok(g.rerollRelics().ok);
+  g.pickRelic(0);
+  assert.equal(g.chestPrice(), 32000, '送的不涨价');
+});
+
+test('买宝箱：概率和送的一样；买完、挑到一半都能存下来', () => {
+  const n = {};
+  let all = 0;
+  const g = createGame(9, 'hell');
+  for (let i = 0; i < 5000; i++) {
+    Object.assign(g.state, { phase: 'play', gold: 500, chestsBought: 0, relics: {} });
+    g.buyChest();
+    for (const id of g.state.relicOffer) { all += 1; n[RELICS[id].quality] = (n[RELICS[id].quality] || 0) + 1; }
+  }
+  for (const [q, { weight }] of Object.entries(QUALITIES)) assert.ok(Math.abs(n[q] / all * 100 - weight / sum * 100) < (q === 'red' ? 0.4 : 1.7), `${q} ${n[q] / all * 100}`);
+  g.state.chestsBought = 3;
+  const back = loadGame(g.save());
+  assert.deepEqual([back.state.phase, back.state.relicBought, back.state.relicOffer, back.rerollRelics().ok], ['relic', true, g.state.relicOffer, false]);
+  back.pickRelic(0);
+  assert.deepEqual([back.state.relicTaken, back.chestPrice()], [g.state.relicTaken, 4000]);
+  const old = JSON.parse(g.save()); // 上一版存的没有这两项
+  delete old.state.chestsBought;
+  delete old.state.relicBought;
+  assert.equal(loadGame(JSON.stringify(old)).chestPrice(), 500);
+});
+
+test('暴击：起步 5%、两倍伤害；会心一击和幸运草拿满就是每下都暴击，重击把倍数往上加', () => {
+  const s = (relics) => { const g = createGame(1); Object.assign(g.state.relics, relics); const t = put(g, 5, 'king'); step(g); return t.s; };
+  near(s({}).crit, 0.05);
+  near(s({}).critDamage, 2);
+  assert.ok(s({ crit: RELICS.crit.stack, clover: RELICS.clover.stack }).crit >= 1);
+  near(s({ heavy: 3 }).critDamage, 3.2);
+});
+
+// 开很多次箱，数每一档出现几次
+function tally(setup, { boxes = 6000, mode = 'hell', wave = 3 } = {}) {
+  const n = { own: 0 };
+  let all = 0;
+  const g = createGame(9, mode);
+  setup?.(g);
+  for (let i = 0; i < boxes; i++) {
+    Object.assign(g.state, { phase: 'play', relicTaken: 0, wave, waveTimer: 0, relics: {} });
+    g.update(0.04);
+    for (const id of g.state.relicOffer) { all += 1; const k = RELICS[id].own ? 'own' : RELICS[id].quality; n[k] = (n[k] || 0) + 1; }
+  }
+  return Object.fromEntries(Object.entries(n).map(([k, v]) => [k, v / all * 100]));
+}
+const sum = Object.values(QUALITIES).reduce((n, q) => n + q.weight, 0);
+test('抽卡概率：白 50、绿 30、蓝 20、金 10、红 1 按比例分，哪一波、哪种难度都一样', () => {
+  assert.deepEqual(Object.values(QUALITIES).map((q) => q.weight), [50, 30, 20, 10, 1]);
+  for (const where of [{ mode: 'easy' }, { mode: 'hell' }, { mode: 'hell', wave: 60 }]) {
+    const got = tally(null, where);
+    assert.equal(got.own, 0, '盗亦有道不在场，专属卡不出');
+    for (const [q, { weight }] of Object.entries(QUALITIES)) assert.ok(Math.abs(got[q] - weight / sum * 100) < (q === 'red' ? 0.35 : 1.6), `${JSON.stringify(where)} ${q} ${got[q]}`);
+  }
+});
+const honor = (g, pad = 5) => { const t = put(g, pad, 'thief', 4); t.level = HONOR.level; return t; };
+test('盗亦有道的专属卡：在场时每张卡有 10% 是它们，三张都会出；卖掉就不再出', () => {
+  const got = tally((g) => honor(g));
+  assert.ok(Math.abs(got.own - HONOR_CHANCE) < 1.2 && HONOR_CHANCE === 10, `专属 ${got.own}`);
+  assert.ok(Math.abs(got.white - 0.9 * 50 / sum * 100) < 1.6, `别的按原来的比例分剩下的九成：白 ${got.white}`);
+  const seen = new Set();
+  const g = createGame(2, 'hell');
+  honor(g);
+  const open = (n) => { for (let i = 0; i < n; i++) { Object.assign(g.state, { phase: 'play', relicTaken: 0, wave: 60, waveTimer: 0 }); g.update(0.04); assert.equal(new Set(g.state.relicOffer).size, 3); g.state.relicOffer.forEach((id) => seen.add(id)); } g.state.phase = 'play'; };
+  open(300);
+  assert.equal(HONOR_CARDS.length, 3);
+  for (const id of HONOR_CARDS) assert.ok(seen.has(id), id);
+  assert.ok(g.sell(5).ok);
+  seen.clear();
+  open(300);
+  assert.ok(!HONOR_CARDS.some((id) => seen.has(id)));
+});
+test('专属卡只加给盗亦有道：射程 +10%、攻速 +20%、伤害 +10%，能叠加，和全队加成相乘', () => {
+  const stats = (...relics) => {
+    const g = take(createGame(1, 'hell'), ...relics);
+    const [me, other] = [honor(g), put(g, 11, 'dragonling')];
+    step(g);
+    return [me, other].map((t) => ({ ...t.s }));
+  };
+  const [base, plain] = stats();
+  const check = (relics, want) => {
+    const [me, other] = stats(...relics);
+    for (const key of ['range', 'haste', 'atk']) { near(me[key], base[key] * (want[key] || 1), `${relics} ${key}`); near(other[key], plain[key], `${relics} 别人的 ${key}`); }
+  };
+  check(['honorRange'], { range: 1.1 });
+  check(['honorHaste'], { haste: 1.2 });
+  check(['honorAtk'], { atk: 1.1 });
+  check(['honorHaste', 'honorHaste', 'honorAtk', 'honorRange', 'honorRange'], { haste: 1.4, atk: 1.1, range: 1.2 });
+  near(stats('haste', 'honorHaste')[0].haste, stats('haste')[0].haste * 1.2, '和急行军相乘');
+});
+
+test('五档里同一类的加成会加在一起', () => {
+  const s = (...relics) => { const g = take(createGame(1), ...relics); const t = put(g, 5, 'king'); step(g); return t.s; };
+  const base = s();
+  const all = s('edge', 'atk', 'power', 'might', 'shoes', 'haste', 'gale', 'swift', 'scope', 'range', 'clover', 'crit', 'heavy');
+  near(all.atk, base.atk * (1 + 0.08 + 0.15 + 0.35 + 0.8));
+  near(all.haste, base.haste * (1 + 0.06 + 0.12 + 0.28 + 0.6));
+  near(all.range, base.range * 1.18);
+  near(all.crit, base.crit + 0.15);
+  near(all.critDamage, base.critDamage + 0.4);
+  const strong = (id, ...relics) => { const g = take(createGame(1), ...relics); const t = put(g, 5, id); step(g); return t.s.atk; };
+  near(strong('king', 'elite'), strong('king') * 1.25, '精兵强将：红卡');
+  near(strong('dragonling', 'elite', 'elite'), strong('dragonling') * 1.5, '精兵强将：金卡，两张');
+  near(strong('lightning', 'elite'), strong('lightning'), '蓝卡不加');
+});
+
+test('加人口的几张：加个座 1、扩编 2、招兵买马 4、兵强马壮 8', () => {
+  for (const [id, n] of [['snack', 1], ['popPlus', 2], ['army', 4], ['legion', 8]]) { const g = createGame(1); const was = g.state.popCap; take(g, id); assert.equal(g.state.popCap - was, n, id); assert.ok(relicDesc(id, g.state).includes(`+${n}`)); }
+});
+
+test('藏宝图、零花钱、拾金给的金币和说明一样', () => {
+  const g = createGame(1);
+  g.state.wave = 6;
+  const was = g.state.gold;
+  const words = relicDesc('treasure', g.state);
+  take(g, 'treasure');
+  assert.ok(words.includes(`${g.state.gold - was} 金币`) && g.state.gold - was > RELICS.purse.v(g.state) * 2);
+  const pay = (...relics) => { const w = field([], { relics }); w.state.gold = 0; run(w, 0.1); return w.state.gold; };
+  assert.deepEqual([pay(), pay('wage'), pay('wage', 'wage')], [0, 40, 80]);
+  const bag = (kills, ...relics) => { const w = field([['ogre', 1, 1]], { relics }); put(w, 5, 'crossbow', 2); run(w, 0.5); Object.assign(w.state.enemies[0], { d: CLOSE, speed: 0, hp: 1 }); Object.assign(w.state, { kills, gold: 0 }); run(w, 3); assert.equal(w.state.kills, kills + 1); return w.state.gold; };
+  assert.deepEqual([bag(9, 'tip') - bag(9), bag(8, 'tip') - bag(8), bag(9, 'tip', 'tip') - bag(9)], [20, 0, 40]);
+});
+
+test('名师指点让两个单位免费升一级，全员特训让场上所有人升一级；都满级了不会再出', () => {
+  const crowd = () => { const g = createGame(3); [[5, 'king', 2], [6, 'archer', 0], [7, 'knight', 1], [4, 'thief', 3]].forEach((o) => put(g, ...o)); g.state.gold = 77; return g; };
+  const levels = (g) => g.state.towers.filter(Boolean).reduce((n, t) => n + t.level, 0);
+  const g = crowd();
+  const [was, spent] = [levels(g), g.state.towers[6].spent];
+  take(g, 'mentor');
+  assert.deepEqual([levels(g) - was, g.state.gold], [2, 77]);
+  assert.equal(g.state.towers[5].level, 2, '满级的不动');
+  const all = crowd();
+  take(all, 'drill');
+  assert.equal(levels(all) - was, 3);
+  assert.equal(all.state.towers[6].spent, spent, '免费升的不算进卖价');
+  assert.equal(nameAt('thief', all.state.towers[4].level), '盗圣');
+  const full = createGame(4);
+  put(full, 5, 'king', 2);
+  for (let i = 0; i < 300; i++) { Object.assign(full.state, { phase: 'play', relicTaken: 0, wave: 3, waveTimer: 0 }); full.update(0.04); assert.ok(!full.state.relicOffer.some((id) => ['mentor', 'drill'].includes(id))); }
+});
+
+test('下马威、一网打尽、时间沙漏、满天金雨按说明生效', () => {
+  near(firstHit(['opener']), firstHit([]) * 1.4, '生命满的时候');
+  near(firstHit(['opener'], { hp: 0.9 }), firstHit([]), '掉过血就不加');
+  const left = (type, ...relics) => { const g = field([[type, 1, 1]], { relics }); put(g, 5, 'crossbow'); run(g, 0.5); const [e] = g.state.enemies; Object.assign(e, { d: CLOSE, speed: 0, maxHp: 1e6, hp: 150050, armor: 0 }); run(g, 6); return e.dead; };
+  assert.deepEqual([left('ogre'), left('ogre', 'sweep'), left('warlord', 'sweep')], [false, true, false], '头领不会直接倒下');
+  const far = (...relics) => { const g = field([['grunt', 1, 1]], { relics }); run(g, 5); return g.state.enemies[0].d; };
+  near(far('hourglass'), far() * 0.82);
+  near(far('hourglass', 'mud'), far() * 0.72, '和泥泞小路相加');
+  const gold = (...relics) => run(fused({ relics }), 14).find((e) => e.type === 'steal').gold;
+  assert.equal(gold('goldrain'), gold() * 2);
+});
+
+test('燎原之火让怪灼烧，静电会放连锁闪电', () => {
+  const hit = (...relics) => { const g = field([['ogre', 3, 0.3]], { relics }); put(g, 5, 'scout'); run(g, 0.5); for (const e of g.state.enemies) Object.assign(e, { d: CLOSE, speed: 0, hp: 1e9, maxHp: 1e9 }); const events = run(g, 40); return { burning: g.state.enemies.some((e) => e.burnT > 0), chains: events.filter((e) => e.type === 'chain').length, shots: events.filter((e) => e.type === 'fire').length }; };
+  assert.deepEqual([hit().burning, hit('blaze').burning], [false, true]);
+  const { chains, shots } = hit('spark');
+  assert.equal(hit().chains, 0);
+  assert.ok(chains / shots > 0.03 && chains / shots < 0.15, `${chains}/${shots}`);
+});
+
+test('妙法连珠：技能放得比平时多', () => {
+  const casts = (...relics) => { const g = field([['ogre', 1, 1]], { relics }); put(g, 5, 'king', 2); run(g, 0.5); Object.assign(g.state.enemies[0], { d: CLOSE, speed: 0, hp: 1e9, maxHp: 1e9 }); return run(g, 300).filter((e) => e.type === 'cast').length; };
+  const more = casts('encore') / casts();
+  assert.ok(more > 1.3 && more < 2.1, `${more} 倍`);
+});
+
+test('东山再起：守不住时怪回到传送门，宝库恢复 20 点；一张只管一次，用没用过会存下来', () => {
+  const g = field([['ogre', 4, 0.3], ['boss', 1, 1]], { relics: ['comeback'], mode: 'hell' });
+  run(g, 3);
+  const [first] = g.state.enemies;
+  g.state.lives = 1;
+  first.d = 999;
+  const events = run(g, 0.1);
+  assert.equal(events.filter((e) => e.type === 'comeback').length, 1);
+  assert.ok(!events.some((e) => e.type === 'end'));
+  assert.deepEqual([g.state.phase, g.state.lives, g.state.comebacks], ['play', 20, 1]);
+  assert.ok(g.state.enemies.length && g.state.enemies.every((e) => e.d < 0.3));
+  const back = loadGame(g.save());
+  assert.equal(back.state.comebacks, 1);
+  for (const w of [g, back]) { w.state.lives = 1; w.state.enemies[0].d = 999; w.update(0.1); assert.equal(w.state.phase, 'lost', '用过就没了'); }
+  const twice = field([['ogre', 5, 0.1]], { relics: ['comeback', 'comeback'] });
+  for (const phase of ['play', 'play', 'lost']) { run(twice, 1); twice.state.lives = 1; twice.state.enemies[0].d = 999; twice.update(0.1); assert.equal(twice.state.phase, phase); if (phase === 'play') assert.equal(twice.state.lives, 20); }
 });
 
 test('金币袋：说明写多少就给多少，越晚越多', () => {
@@ -291,10 +519,18 @@ test('大铁锁：每波挡住第一个漏进来的小怪，头领和大王挡�
 
 test('换一批、寒潮、大铁锁都有声音', () => {
   const cues = createCues();
-  for (const e of [{ type: 'relicReroll' }, { type: 'cold', points: [] }, { type: 'guard', x: 0, z: 0 }]) {
+  for (const e of [{ type: 'relicReroll', best: 0 }, { type: 'comeback' }, { type: 'cold', points: [] }, { type: 'guard', x: 0, z: 0 }]) {
     const list = cues(e, 0);
     assert.ok(list.length && list.every((c) => SOUNDS[c.name]), e.type);
   }
+});
+
+test('翻出金卡、红卡时多一声', () => {
+  const count = (best) => createCues()({ type: 'relicOffer', best }, 0).length;
+  assert.deepEqual([0, 1, 2, 3, 4].map(count), [1, 1, 1, 2, 2]);
+  const g = createGame(1);
+  let best = null;
+  for (let i = 0; i < 40; i++) { Object.assign(g.state, { phase: 'play', relicTaken: 0, wave: 3, waveTimer: 0 }); g.update(0.04); best = g.takeEvents().find((e) => e.type === 'relicOffer').best; assert.equal(best, Math.max(...g.state.relicOffer.map((id) => Object.keys(QUALITIES).indexOf(RELICS[id].quality)))); }
 });
 
 // ---- 三圣归一 ----

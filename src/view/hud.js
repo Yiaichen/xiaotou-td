@@ -1,13 +1,15 @@
 // 界面：画在几块 2D 画布上，哪块变了只重画哪块。坐标用 720 宽的设计尺寸，高度随屏幕变化。
-// 花金币的加人口和刷新是塔卡上方的两个大按钮，提示写在地图中间；点了东西，才在塔卡上方出说明，单位头顶出升级、移动和卖出。
+// 花金币的加人口、刷新和买宝箱是塔卡上方的三个大按钮，提示写在地图中间；点了东西，才在塔卡上方出说明，单位头顶出升级、移动和卖出。
 // 平台的 inline 为 true（抖音详情页）时不许有弹窗和浮层：提示和横幅改写在顶栏下面固定的一条里，暂停和开宝箱不压暗画面，没有说明页和排行榜。
-import { ENEMIES, MODES, RELICS, RULES, SPECIALS, TRAITS, lastWaveOf, nextTitle, relicDesc, titleFor } from '../core/config.js';
+import { ENEMIES, MODES, RULES, SPECIALS, TRAITS, lastWaveOf, nextTitle, titleFor } from '../core/config.js';
+import { relicDesc } from '../core/relics.js';
+import { drawArt } from './relic-art.js';
+import { FLIP, LEAVE, OPEN, SPILL, drawCardBack, drawCardFront, drawShine, isShiny, leaveOf, poseOf } from './relic-cards.js';
 import { MAPS, pointAt } from '../core/maps.js';
 import {
   GROW, HIDDEN_IDS, HONOR, RANGE_UP, RARITY, SYNERGIES, THRESHOLDS, UNITS, atLimit, countOf, describeHidden, describeSkill, fusionOf, grown, isFused, isHidden, isHonor, isRipe, maxLevel, nameAt, partnersOf, saintsIn,
 } from '../core/units.js';
 import { countSynergies } from '../core/game.js';
-import { CHEST } from './scene.js';
 import { W, createLayers } from './layers.js';
 import { font } from './font.js';
 import { CARD_BG, SHADE, createPen, inside, middle, pop } from './pen.js';
@@ -91,6 +93,7 @@ export function createHud(platform, scene) {
   const plateAt = (...at) => plates.draw(layers.sharp(), ...at);
   let glowing = false; // 全服榜的流光正在扫
   let lit = {}; // 加人口、刷新各从什么时候开始亮的
+  let dealing = false; // 宝箱的三张卡还在翻
   let damage = { of: null, at: 0, rows: [], tap: null }; // 伤害面板：哪一局的、多久没更新、内容、点哪里收起
 
   function resize(size) {
@@ -125,8 +128,9 @@ export function createHud(platform, scene) {
     layout = {
       ...(inline ? inlineTop(top) : barTop(top, safe.topRight / k)),
       info: { x: 10, y: infoY, w: W - 20, h: 114 },
-      pop: { x: 10, y: toolsY, w: 342, h: toolH },
-      refresh: { x: 368, y: toolsY, w: 342, h: toolH },
+      pop: { x: 10, y: toolsY, w: 240, h: toolH },
+      refresh: { x: 258, y: toolsY, w: 232, h: toolH },
+      chest: { x: 498, y: toolsY, w: 212, h: toolH },
       cards: Array.from({ length: 6 }, (_, i) => cardAt(i)),
       deck: { x: W / 2, y: cardsY + deckH / 2 },
       // 暂停画面
@@ -156,9 +160,16 @@ export function createHud(platform, scene) {
     };
     layout.advice = adviceH ? floor - 50 : null;
     layout.guide = helpLayout(layout.list);
+    const { field: under } = layout;
+    const caption = inline ? 0 : 84; // 三张卡上面的标题
+    const room = toolsY - 14 - under - 22 - caption - 36 - 76;
+    const cardH = Math.min(440, room);
+    const cardY = under + 22 + caption + (room - cardH) * 0.42;
+    layout.relics = [-1, 0, 1].map((i) => ({ x: W / 2 + i * 234 - 112, y: cardY, w: 224, h: cardH }));
+    layout.reroll = { x: W / 2 - 150, y: cardY + cardH + 36, w: 300, h: 76 };
     const { head, field, strip } = layout; // field：顶栏到哪为止，下面是地图
     layers.add('top', { x: 0, y: top - 6, w: W, h: head });
-    for (const name of ['pop', 'refresh']) { const r = layout[name]; layers.add(name, { x: r.x - 8, y: r.y - 8, w: r.w + 16, h: r.h + 18 }); }
+    for (const name of ['pop', 'refresh', 'chest']) { const r = layout[name]; layers.add(name, { x: r.x - 8, y: r.y - 8, w: r.w + 16, h: r.h + 18 }); }
     layers.add('bottom', { x: 0, y: cardsY - 20, w: W, h: deckH + 32 });
     layers.add('info', { x: 0, y: infoY - 4 - TALL, w: W, h: 122 + TALL });
     layers.add('damage', { x: W - 10 - DAMAGE.w * ZOOM, y: field + 10, w: DAMAGE.w * ZOOM, h: damageHeight(DAMAGE.most) * ZOOM });
@@ -168,12 +179,13 @@ export function createHud(platform, scene) {
     if (layout.count) layers.add('count', layout.count);
     layers.add('bubble', { x: 0, y: 0, w: BUBBLE.w * 3 + BUBBLE.gap * 2 + 24, h: BUBBLE.h + 36 });
     layers.add('ghost', { x: 0, y: 0, w: GHOST, h: GHOST });
+    layout.relics.forEach((r, i) => layers.add(`relic${i}`, { x: r.x - SPILL, y: r.y - SPILL, w: r.w + SPILL * 2, h: r.h + SPILL * 2 }));
+    if (!inline) layers.add('sparks', { x: 0, y: cardY - 40, w: W, h: cardH + 80 });
     layers.add('stage', page);
     if (!inline) layers.add('rush', { x: (W - RUSH.w) / 2, y: layout.rush.cy - 180, ...RUSH });
     if (platform.world) layers.add('shine', { x: layout.crowd.x, y: 0, w: layout.crowd.w, h: SHINE.h });
     return {
       left: Math.max(2, (safe.left || 0) - 12), right: size.w - Math.max(2, (safe.right || 0) - 12), top: (field + 2) * k, bottom: (toolsY - 12) * k,
-      chests: [0, 1, 2].map((i) => layers.toScreen(relicX(i))),
     };
   }
   // 顶栏两排：上面是生命、金币、波次；下面左边是羁绊，右边是下一个特殊关、加速和暂停
@@ -302,7 +314,7 @@ export function createHud(platform, scene) {
     const s = game.state;
     const tip = message?.id; // 新手提示不急，让横幅先说
     if (stopped) return { text: '已暂停', sub: '点右上角的三角形继续', color: '#ffe9a0' };
-    if (s.phase === 'relic') return { text: '选一个宝箱', sub: '拿到的效果这一局一直有', color: '#ffe9a0' };
+    if (s.phase === 'relic') return { text: '宝箱三选一', sub: '拿到的效果这一局一直有', color: '#ffe9a0' };
     if (message && !tip) return { text: message.text, sub: message.sub ?? wayOut(game, message), warn: message.warn, color: message.warn ? '#ffd0c0' : '#ffe9a0' };
     if (banner) return { text: banner.text, sub: banner.sub, color: banner.color || '#ffe9a0', face: banner.face };
     if (tip) return { text: message.text, sub: message.sub, color: '#ffe9a0' };
@@ -523,7 +535,7 @@ export function createHud(platform, scene) {
     text(`分别需要 ${THRESHOLDS.join(' / ')} 种`, r.x + 18, r.y + 95, 24, '#cfc6de', 'left');
   }
 
-  // ---- 加人口、刷新 ----
+  // ---- 加人口、刷新、买宝箱 ----
   // 现在该点哪个：手里的卡全放不下而且买得起人口；刷新是免费的
   function calls(game) {
     const s = game.state;
@@ -531,43 +543,48 @@ export function createHud(platform, scene) {
     const left = s.popCap - game.popUsed();
     return { pop: cost !== null && s.gold >= cost && s.hand.every((id) => UNITS[id].pop > left || atLimit(s.towers, id)), refresh: game.refreshPrice() === 0 };
   }
-  // 左边图标，中间两行字，右边价签。买不起时只变暗，颜色还在，一眼能看出是按钮
-  function tool(r, [bright, dark], can, on, tag) {
+  // 左边图标，右边两行：上面名字，下面价签。买不起时只变暗，颜色还在，一眼能看出是按钮
+  function tool(r, [bright, dark], can, on, [name, size], tag) {
     plate({ ...r, y: r.y + 6 }, 'rgba(10,6,16,0.5)', 22);
     panel(r, can ? bright : dark, on ? '#fff04a' : can ? '#fff6dc' : 'rgba(255,246,220,0.45)', 22, on ? 7 : 4);
-    plate({ x: r.x + 10, y: r.y + r.h / 2 - 26, w: 52, h: 52 }, can ? 'rgba(255,255,255,0.24)' : 'rgba(255,255,255,0.1)', 26);
+    plate({ x: r.x + 8, y: r.y + r.h / 2 - 22, w: 44, h: 44 }, can ? 'rgba(255,255,255,0.24)' : 'rgba(255,255,255,0.1)', 22);
+    const at = { x: r.x + 58, up: r.y + r.h * 0.29, down: r.y + r.h * 0.71, icon: [r.x + 30, r.y + r.h / 2] };
+    text(name, at.x, at.up, size, can ? '#ffffff' : '#e9e2dc', 'left', 6);
     const free = typeof tag !== 'number';
-    const size = free ? 26 : tag >= 1000 ? 29 : 33;
-    g.font = font(size);
-    const w = g.measureText(String(tag)).width + (free ? 20 : size + 24);
-    const t = { x: r.x + r.w - 12 - w, y: r.y + r.h / 2 - 25, w, h: 50 };
-    plate(t, free && can ? '#2f8a2c' : 'rgba(22,12,10,0.62)', 14);
-    if (free) text(tag, ...middle(t), 26, can ? '#f0ffd8' : '#e8dfd2'); else price(tag, ...middle(t), size, can);
-    return { x: r.x + 72, up: r.y + r.h * 0.33, down: r.y + r.h * 0.71 };
+    const words = free ? tag : tag < 1e5 ? String(tag) : short(tag);
+    const digits = free ? 24 : 27;
+    g.font = font(digits);
+    const t = { x: at.x - 2, y: at.down - 18, w: g.measureText(words).width + (free ? 20 : digits + 22), h: 36 };
+    plate(t, free && can ? '#2f8a2c' : 'rgba(22,12,10,0.62)', 12);
+    if (free) text(words, ...middle(t), digits, can ? '#f0ffd8' : '#e8dfd2'); else price(words, ...middle(t), digits, can);
+    return at;
   }
   function drawPop(game, on) {
     const s = game.state;
     const r = layout.pop;
     const cost = game.popPrice();
     const can = cost !== null && s.gold >= cost;
-    const at = tool(r, [['#ffb43c', '#c46a14'], ['#8a6538', '#573a20']], can, on, cost ?? '已满');
-    person(r.x + 36, r.y + r.h / 2 - 1, 30, can ? '#ffffff' : '#e6dccc');
-    text('加人口', at.x, at.up, 36, can ? '#ffffff' : '#efe6d8', 'left', 6);
+    const at = tool(r, [['#ffb43c', '#c46a14'], ['#8a6538', '#573a20']], can, on, ['加人口', 30], cost ?? '已满');
+    person(at.icon[0], at.icon[1] - 1, 26, can ? '#ffffff' : '#e6dccc');
     const full = game.popUsed() >= s.popCap;
-    text(`已用 ${game.popUsed()}/${s.popCap}`, at.x, at.down, 25, full ? '#ffd0c0' : '#fff3dc', 'left', 5);
+    text(`${game.popUsed()}/${s.popCap}`, r.x + r.w - 12, at.up, 24, full ? '#ffd0c0' : '#fff3dc', 'right', 5);
   }
   function drawRefresh(game, on) {
     const s = game.state;
     const r = layout.refresh;
     const cost = game.refreshPrice();
     const can = s.gold >= cost;
-    const at = tool(r, [['#58b6ff', '#2262b4'], ['#48698a', '#2a4260']], can, on, cost || (s.freeRefreshes && s.refreshes ? `免费${s.freeRefreshes}次` : '首次免费'));
-    swirl(r.x + 36, r.y + r.h / 2, 17, can ? '#ffffff' : '#d2dce6');
-    text('刷新塔卡', at.x, at.up, 32, can ? '#ffffff' : '#dfe7ee', 'left', 6);
-    const bar = { x: at.x, y: at.down - 6, w: 126, h: 12 }; // 细条：白、蓝、金、红各占多少
+    const at = tool(r, [['#58b6ff', '#2262b4'], ['#48698a', '#2a4260']], can, on, ['刷新塔卡', 29], cost || (s.freeRefreshes && s.refreshes ? `免费${s.freeRefreshes}次` : '首次免费'));
+    swirl(...at.icon, 15, can ? '#ffffff' : '#d2dce6');
+    const bar = { x: r.x + r.w - 28, y: r.y + 14, w: 12, h: r.h - 28 }; // 竖条：从下往上，白、蓝、金、红各占多少
     plate({ x: bar.x - 2, y: bar.y - 2, w: bar.w + 4, h: bar.h + 4 }, 'rgba(14,20,34,0.6)', 7);
-    let { x } = bar;
-    game.odds().forEach((v, i) => { const w = bar.w * v / 100; g.fillStyle = RARITY[RANKS[i]].color; g.fillRect(x, bar.y, w, bar.h); x += w; });
+    let y = bar.y + bar.h;
+    game.odds().forEach((v, i) => { const h = bar.h * v / 100; y -= h; g.fillStyle = RARITY[RANKS[i]].color; g.fillRect(bar.x, y, bar.w, h); });
+  }
+  function drawChest(game) {
+    const can = game.state.gold >= game.chestPrice();
+    const at = tool(layout.chest, [['#a878f0', '#5b34ae'], ['#66558a', '#3b2f58']], can, false, ['买宝箱', 30], game.chestPrice());
+    drawArt(g, solid, 'chest', ...at.icon, 48);
   }
   // 刚亮起来的几秒一跳一跳，之后只留亮边；hurry：玩家正缺它，一直跳
   function beat(name, on, hurry, clock) {
@@ -607,6 +624,7 @@ export function createHud(platform, scene) {
     if (near) list.push({ id: 'synergy', text: `再放「${UNITS[near.id].name}」激活羁绊`, sub: `${SYNERGIES[near.tag].name}：${SYNERGIES[near.tag].desc.replace('{v}', SYNERGIES[near.tag].v[0])}` });
     if (s.synergies.some((o) => o.tier)) list.push({ id: 'chips', text: '羁绊生效了', sub: '点左上角的图标，看它的效果' });
     if (s.wave <= 3 && !s.refreshes) list.push({ id: 'refresh', text: '卡牌不合适？', sub: '点下面的「刷新塔卡」，首次免费' });
+    if (!s.chestsBought && s.wave >= 5 && s.gold >= game.chestPrice()) list.push({ id: 'chest', text: '能买宝箱了', sub: '点下面的「买宝箱」，每买一次贵一倍' });
     if (s.wave <= 3 && field.every((t) => t.level === 0) && s.towers.some((t, i) => t && s.gold >= game.upgradePrice(i))) list.push({ id: 'upgrade', text: '点场上的单位', sub: '可以升级、移动或卖出' });
     if (s.wave >= 4 && s.wave <= 9 && !s.moves && !s.towers.every(Boolean)) list.push({ id: 'move', text: '单位可以换位置', sub: `按住拖到空石台，每个 ${EVERY}一次` });
     const next = nextSpecial(s);
@@ -699,29 +717,34 @@ export function createHud(platform, scene) {
   }
 
   // ---- 宝箱、横幅、结算 ----
-  const relicX = (i) => W / 2 + (i - 1) * 238; // 三块牌子固定平分屏宽，任何屏幕都不会叠
-  const relicBox = (i) => {
-    const w = 228;
-    return { x: relicX(i) - w / 2, y: spot(0, CHEST.y - 0.1, CHEST.z).y - 130, w, h: 320 };
-  };
-  const rerollBox = () => { const r = relicBox(1); return { x: W / 2 - 150, y: r.y + r.h + 22, w: 300, h: 76 }; };
-  function drawRelics(s) {
-    s.relicOffer.forEach((id, i) => {
-      const r = relicBox(i);
-      const plate = { x: r.x + 3, y: r.y + 172, w: r.w - 6, h: 146 };
-      panel(plate, ['rgba(98,58,20,0.97)', 'rgba(48,26,12,0.97)'], '#ffcf5a', 16, 4);
-      const cx = plate.x + plate.w / 2;
-      text(RELICS[id].name, cx, plate.y + 34, 33, '#ffdf6a', 'center', 5);
-      relicDesc(id, s).split('\n').forEach((line, n) => text(line, cx, plate.y + 80 + n * 36, 26, '#fff3dc'));
-    });
-    if (!inline) text('选一个宝箱', W / 2, relicBox(1).y - 26, 44, '#ffe9a0', 'center', 10);
-    const again = rerollBox();
-    if (!s.relicRerolls) { plate(again, 'rgba(22,16,32,0.6)', 20); text('已经换过了', ...middle(again), 28, '#b9aecb'); return; }
+  function drawRelics(s) { // 三张卡各在自己的图层上，这里只画标题和下面的按钮
+    if (!inline) text('宝箱三选一', W / 2, layout.relics[0].y - 52, 46, '#ffe9a0', 'center', 10);
+    const again = layout.reroll;
+    if (!s.relicRerolls) { plate(again, 'rgba(22,16,32,0.6)', 20); text(s.relicBought ? '买来的不能换' : '已经换过了', ...middle(again), 28, '#b9aecb'); return; }
     panel(again, ['#8a63d8', '#4f3498'], '#e2d2ff', 20, 3);
     const y = again.y + again.h / 2;
     swirl(again.x + 50, y, 15, '#ffffff');
     text('换一批', again.x + 80, y + 2, 34, '#ffffff', 'left');
     text('免费', again.x + again.w - 26, y + 2, 27, '#d8ffb8', 'right');
+  }
+  // offered：这三张摆出来几秒了；taken：刚挑完时 { index, past: 过了几秒 }，让它们飞走
+  function dealRelics(s, on, offered, taken, clock) {
+    dealing = on && offered < OPEN;
+    const kit = { ...tools(), fit, portrait: scene.portrait };
+    layout.relics.forEach((r, i) => {
+      const [name, id] = [`relic${i}`, on && s.relicOffer[i]];
+      const at = { x: r.x + r.w / 2, y: r.y + r.h / 2 };
+      if (id) {
+        const pose = poseOf(i, offered);
+        paint(name, JSON.stringify([id, pose.front, relicDesc(id, s)]), () => (pose.front ? drawCardFront({ ...kit, g }, id, s, r) : drawCardBack({ ...kit, g }, id, r)));
+        layers.pose(name, { ...at, ...pose });
+      } else if (!on && taken && taken.past < LEAVE && layers.keyOf(name)) layers.pose(name, { ...at, ...leaveOf(i === taken.index, taken.past) });
+      else paint(name, null);
+    });
+    if (inline) return; // 抖音的画布没有 clip，流光画不了
+    const age = (i) => offered - i * FLIP.gap - FLIP.rise - FLIP.turn * 0.85; // 翻开几秒了
+    const alive = on && (offered < OPEN + 0.6 || s.relicOffer.some(isShiny));
+    paint('sparks', alive ? String(clock) : null, () => s.relicOffer.forEach((id, i) => { if (age(i) > 0) drawShine({ g }, id, layout.relics[i], age(i), clock); }));
   }
   function drawBanner({ text: str, sub, color, face }) {
     const y = layout.field + 96;
@@ -1084,14 +1107,6 @@ export function createHud(platform, scene) {
   }
 
   // ---- 玩法说明 ----
-  function chest(x, y, s) {
-    const box = { x: x - 30 * s, y: y - 4 * s, w: 60 * s, h: 30 * s };
-    panel(box, ['#c07a34', '#7a4316'], '#ffcf5a', 6 * s, 3);
-    g.beginPath(); g.moveTo(x - 30 * s, y - 6 * s); g.arc(x, y - 6 * s, 30 * s, Math.PI, 0); g.closePath();
-    g.save(); g.clip(); g.fillStyle = fade({ y: y - 28 * s, h: 24 * s }, '#e0984a', '#9a5a20'); g.fillRect(x - 30 * s, y - 28 * s, 60 * s, 22 * s); g.restore();
-    g.fillStyle = '#ffd24a'; g.fillRect(x - 30 * s, y - 8 * s, 60 * s, 5 * s);
-    plate({ x: x - 7 * s, y: y - 11 * s, w: 14 * s, h: 17 * s }, '#fff0a8', 4 * s);
-  }
   function helpIcon(icon, x, y, size) {
     const [kind, id] = icon.split(':');
     const r = size / 2;
@@ -1101,7 +1116,7 @@ export function createHud(platform, scene) {
     if (kind === 'up') arrow(x, y, r / 17, '#ffffff');
     if (kind === 'pop') person(x, y, r * 0.8, '#ffffff');
     if (kind === 'refresh') swirl(x, y, r * 0.46, '#ffffff');
-    if (kind === 'chest') chest(x, y + 2, r / 40);
+    if (kind === 'chest') drawArt(g, solid, 'chest', x, y, size * 0.92);
   }
   function drawHow({ how }) {
     how.forEach((r, i) => {
@@ -1362,7 +1377,7 @@ export function createHud(platform, scene) {
     tips,
     // half：上一局没打完的状态，首页显示“继续上一局”；asking：想开新局，先问它怎么办；away：是切出去才暂停的；ready：倒数还剩几秒
     // ui：{ screen: menu | ask | play | pause | rush | rank | help, focus: { slot, card, pad, moving: 正给选中的单位挑新位置, fusing: 正挑和它融合的另一张, tag, special, odds, over }, drag: 手指位置, grow, clock, message: { text, sub, warn, need, lack, at } 地图中间的提示（inline 时写在顶栏下面那一条里）, dealt: 换过一手卡之后过了几秒, banner, records, runs, rank, help, speed, muted, music, chart: 伤害面板展开还是收起，不传就展开, reveal: 结算画面的出场进度, record: 这一局刷新了最高纪录, far: 无尽模式比以前守得都久, leaving: 点过一次“结束并结算”, daring: 点过一次“以当前阵容冲关”, dash: 冲关的情况，见 rush.js，结算画面也用, known: 合成过的隐藏卡, seat: 结算画面排行榜按钮上的字 }
-    draw(game, { screen, focus, drag, grow, clock = 0, message, dealt = 1, banner, records, runs, rank, help, speed, muted, music, chart = true, reveal = 1, record = false, far = false, leaving = false, known = [], half = null, asking = null, away = false, ready = 0, daring = false, dash = null, seat }) {
+    draw(game, { screen, focus, drag, grow, clock = 0, message, dealt = 1, banner, records, runs, rank, help, speed, muted, music, chart = true, reveal = 1, record = false, far = false, leaving = false, known = [], half = null, asking = null, away = false, ready = 0, daring = false, dash = null, seat, offered = 9, taken = null }) {
       const s = game.state;
       found = known;
       waiting = !!half;
@@ -1390,6 +1405,7 @@ export function createHud(platform, scene) {
       const on = field && s.phase === 'play' ? calls(game) : {};
       paint('pop', field ? JSON.stringify([game.popUsed(), s.popCap, game.popPrice(), rich(game.popPrice()), on.pop]) : null, () => drawPop(game, on.pop));
       paint('refresh', field ? JSON.stringify([game.refreshPrice(), rich(game.refreshPrice()), s.freeRefreshes, s.refreshes, game.odds(), on.refresh]) : null, () => drawRefresh(game, on.refresh));
+      paint('chest', field ? JSON.stringify([game.chestPrice(), rich(game.chestPrice())]) : null, () => drawChest(game));
       if (field) { beat('pop', on.pop, message?.need === 'pop' && rich(game.popPrice()), clock); beat('refresh', on.refresh, false, clock); }
       const any = focus.card || focus.pad !== null || focus.tag || focus.special || focus.odds;
       const stats = focus.pad !== null && s.towers[focus.pad]?.s;
@@ -1434,15 +1450,17 @@ export function createHud(platform, scene) {
         move('toast', { ...at, x: at.x + shake }, pop(Math.min(1, past / 0.22)), W / 2, y);
       } else if (!inline) paint('toast', null);
       const onField = help?.from === 'pause' ? s.towers.filter(Boolean).map((t) => t.type) : null; // 从对局里点开的说明
-      const stage = screen === 'rank' ? [rank, runs] : screen === 'help' ? [help, onField, found.length] : menu ? [records, s.map, half && [half.mode, half.wave, half.stolen], asking] : over ? [s.phase, s.stolen, game.popUsed(), reveal, far, seat, dash?.from] : rushing ? [] : screen === 'pause' ? [muted, music, leaving, away, daring, s.wave, relic && [s.relicOffer, s.relicRerolls]] : relic ? [s.relicOffer, s.relicRerolls] : null;
+      const stage = screen === 'rank' ? [rank, runs] : screen === 'help' ? [help, onField, found.length] : menu ? [records, s.map, half && [half.mode, half.wave, half.stolen], asking] : over ? [s.phase, s.stolen, game.popUsed(), reveal, far, seat, dash?.from] : rushing ? [] : screen === 'pause' ? [muted, music, leaving, away, daring, s.wave, relic] : relic ? [s.relicRerolls] : null;
       paint('stage', stage && JSON.stringify([screen, stage]), () => {
         if (screen === 'rank') drawRank(rank, runs);
         else if (screen === 'help') drawHelp(help, onField);
         else if (menu) { drawMenu(records, s.map, half); if (asking) drawAsk(half); }
         else if (over) drawEnd(game, records[s.mode], reveal, record, far, seat, dash);
         else if (rushing) drawRushBack({ ...tools(), rays, page, H, at: layout.rush });
-        else { if (relic) drawRelics(s); if (screen === 'pause') drawPause(s, muted, music, leaving, away, daring); }
+        else if (screen === 'pause') drawPause(s, muted, music, leaving, away, daring);
+        else if (relic) drawRelics(s);
       });
+      dealRelics(s, live && relic, offered, live ? taken : null, clock);
       if (!inline) paint('rush', rushing ? String(clock) : null, () => drawRushFront({ ...tools(), at: layout.rush }, s, dash, clock));
       if (platform.world) shine(screen === 'rank' && !rank.naming && rank.tab === 'world' && rank.state === 'ok' ? rank : null, clock);
       if (layout.count) {
@@ -1524,8 +1542,9 @@ export function createHud(platform, scene) {
       if (state.phase === 'play' && near(layout.speed, 4)) return { kind: 'speed' };
       if (near(layout.pause, 9)) return { kind: 'pause' };
       if (state.phase === 'relic') {
-        if (state.relicRerolls && near(rerollBox(), 6)) return { kind: 'reroll' };
-        const index = state.relicOffer.findIndex((_, i) => near(relicBox(i)));
+        if (dealing) return null; // 打得正快时跳出来，手指收不住会误选，翻开了才能点
+        if (state.relicRerolls && near(layout.reroll, 6)) return { kind: 'reroll' };
+        const index = state.relicOffer.findIndex((_, i) => near(layout.relics[i]));
         return index >= 0 ? { kind: 'relic', index } : null;
       }
       if (focus.pad !== null && bubble) {
@@ -1539,7 +1558,7 @@ export function createHud(platform, scene) {
       const chip = chips.find((r) => near(r, 5));
       if (chip) return { kind: 'tag', tag: chip.tag };
       if (near(layout.special, 4) && nextSpecial(state)) return { kind: 'special' };
-      const button = first('pop', 'refresh') || (near(layout.wave, 4) ? { kind: 'odds' } : null);
+      const button = first('pop', 'refresh', 'chest') || (near(layout.wave, 4) ? { kind: 'odds' } : null);
       if (button) return button;
       const index = this.padAt(point, state);
       return index === null ? null : { kind: 'pad', index };

@@ -1,4 +1,4 @@
-// 石台、宝库、传送门、宝箱。前三样跟着地图换材料和颜色。
+// 石台、宝库、传送门，跟着地图换材料和颜色。
 import { Sculpt, cloth, glossy, gold, light, satin, steel, stone, wood } from './sculpt.js';
 
 // pad：石台 [暗, 亮]、台面 [暗, 亮]、镶边；wall、roof：宝库的墙和屋顶；cap：积雪；gate：拱门石头；gem：拱门水晶
@@ -93,19 +93,5 @@ export function buildPortal(map) {
     b.gem(0.105, light(deep, 0xffffff), [0, 1.56, 0.21], { s: [0.9, 1.1, 0.7] });
     b.lathe([[0, 0], [0.1, 0.0], [0.12, 0.14], [0.07, 0.42], [0, 0.58]], { ...light(deep, pale), glow: 0.8 }, [0, 1.66, 0], { sharp: true, seg: 6 });
   });
-  return b.build();
-}
-
-export function buildChest() { // 开着的宝箱
-  const b = new Sculpt();
-  const box = wood(0x7a4422, 0xa8683a);
-  b.block(0.92, 0.42, 0.62, box, [0, 0.24, 0], { round: 0.05 });
-  b.lathe([[0, -0.46], [0.31, -0.46], [0.31, 0.46], [0, 0.46]], box, [0, 0.52, -0.2], { r: [0, 0, Math.PI / 2], sharp: true, seg: 16 });
-  for (const x of [-0.32, 0.32]) { b.block(0.11, 0.46, 0.66, gold(), [x, 0.24, 0], { round: 0.02 }); b.torus(0.31, 0.03, gold(), [x, 0.52, -0.2], { r: [0, Math.PI / 2, 0] }); }
-  b.block(0.96, 0.06, 0.66, gold(), [0, 0.44, 0], { round: 0.02 });
-  b.ball(0.36, light(0xffe27a), [0, 0.44, 0.08], { s: [1.15, 0.35, 0.72] });
-  for (let i = 0; i < 12; i++) b.cyl(0.07, 0.07, 0.022, gold(0xffcf4a), [Math.cos(i * 2.4) * 0.3, 0.53 + (i % 3) * 0.02, 0.1 + Math.sin(i * 2.4) * 0.16], { r: [i, i * 2, 0.6], seg: 10 });
-  b.block(0.17, 0.2, 0.06, gold(), [0, 0.34, 0.33]);
-  b.ball(0.036, light(0xff4a5a), [0, 0.34, 0.37]);
   return b.build();
 }

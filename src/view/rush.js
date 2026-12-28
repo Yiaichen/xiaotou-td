@@ -1,5 +1,6 @@
 // 冲关画面：战场压暗，只剩自己的阵容，中间的波数一路往上跳。底下那层只画一次，数字那层每帧画
-import { RELICS } from '../core/config.js';
+import { RELICS } from '../core/relics.js';
+import { SKIN } from './relic-cards.js';
 
 export const RUSH = { w: 700, h: 420 }; // 数字那一层多大，中心在屏幕正中偏上
 const TONES = [[150, ['#f4e2ff', '#c884ff', '#7a34e8']], [100, ['#ffe0e6', '#ff6a80', '#d0245a']], [50, ['#fff0c0', '#ffa23a', '#e8501a']], [0, ['#fff6b8', '#ffd23f', '#f59a1e']]]; // 从第几波起换成什么颜色
@@ -45,5 +46,5 @@ export function drawRushFront({ g, at, text, solid, wide }, { wave, stolen, kill
   const beat = dash.best > 0 && wave > dash.best;
   text(beat ? `超过最远纪录：第 ${dash.best} 波` : dash.best > 0 ? `最远纪录：第 ${dash.best} 波` : `从第 ${dash.from} 波开始冲`, cx, cy + 122, 31, beat ? '#ffdf6a' : '#cfc4e6', 'center', 7);
   text(`金币 ${stolen} · 打倒 ${kills} 个 · 宝库生命 ${Math.max(0, Math.ceil(lives))}`, cx, cy + 166, 27, '#efe8ff', 'center', 6);
-  if (dash.relic) text(`随机宝箱：${RELICS[dash.relic].name}`, cx, cy + 206, 26, '#8fe6ff', 'center', 6);
+  if (dash.relic) text(`随机宝箱：${RELICS[dash.relic].name}`, cx, cy + 206, 26, SKIN[RELICS[dash.relic].quality].metal[1], 'center', 6);
 }

@@ -1,7 +1,8 @@
 // 抖音信息流里的玩法：刷到就是一局简单难度，全程只用点一下（平台不许拖、不许弹窗）。
 // 点亮圈放单位，点单位升级；宝箱自动打开。画面右边和下边盖着抖音自己的按钮，所有东西都摆在平台给的安全区里。
 // 点进详情页后，同一局接着打，见 scenes/detail.js。这里实现的方法见 app.js 里用到 hud 的地方。
-import { ENEMIES, MODES, RELICS, SPECIALS, lastWaveOf, relicDesc } from '../core/config.js';
+import { ENEMIES, MODES, SPECIALS, lastWaveOf } from '../core/config.js';
+import { RELICS, relicDesc } from '../core/relics.js';
 import { MAPS } from '../core/maps.js';
 import { UNITS, atLimit, describeSkill } from '../core/units.js';
 import { W, createLayers } from '../view/layers.js';
@@ -81,7 +82,7 @@ export function createFeed(platform, scene) {
     layers.add('strip', { x: strip.x - 4, y: strip.y - 4, w: strip.w + 8, h: strip.h + 8 });
     layers.add('deck', { x: 4, y: deckY - 6, w: right + 4, h: DECK + 12 });
     layers.add('end', { x: 0, y: field.top, w: right + 10, h: floor - field.top + 4 });
-    return { left: layers.toScreen(10), right: layers.toScreen(side), top: field.top * k, bottom: field.bottom * k, pads: MAPS[map].pads, chests: [0, 1, 2].map((i) => layers.toScreen(mid + (i - 1) * 180)) };
+    return { left: layers.toScreen(10), right: layers.toScreen(side), top: field.top * k, bottom: field.bottom * k, pads: MAPS[map].pads };
   }
 
   const padSpot = (map, i) => { const [x, z] = MAPS[map].pads[i]; return layers.spot(x, 0.3, z); };

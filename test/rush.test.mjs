@@ -3,7 +3,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { find, phone } from '../tools/fake-phone.mjs';
 import { createGame, loadGame } from '../src/core/game.js';
-import { RELICS, RULES, STEP } from '../src/core/config.js';
+import { RULES, STEP } from '../src/core/config.js';
+import { RELICS } from '../src/core/relics.js';
 
 console.warn = () => {}; // 假显卡会让 Three.js 唠叨几句
 const OLD = { guided: true, runs: [] };

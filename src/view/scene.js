@@ -14,12 +14,10 @@ import { createFx } from './fx.js';
 import { buildAhead, createStudio, geometryFor, unitScale } from './portraits.js';
 import { ARROW } from './letters.js';
 import { Sculpt, ice } from './models/sculpt.js';
-import { buildChest } from './models/world.js';
 import { createStage } from './stage.js';
 
 const SHADOW_MAP = 1024;
 const BARS = 150; // 最多画几条血条和蓝条
-export const CHEST = { y: 1.5, z: 0.2, wide: 0.15 }; // 左右位置由界面的三块说明牌决定
 
 const BAR = { boss: [1.7, 2.45], warlord: [1.15, 1.62], ogre: [0.72, 1.42], knight: [0.56, 1.22], wolf: [0.5, 0.95], grunt: [0.5, 1.0], imp: [0.42, 0.82],
   shade: [0.52, 1.24], shell: [0.62, 0.92], hare: [0.46, 1.12], boar: [0.9, 1.55], treant: [0.66, 1.4], crystal: [0.62, 1.3], slime: [0.6, 0.82], slimelet: [0.34, 0.46], bull: [0.72, 1.12] };
@@ -57,12 +55,7 @@ export function createScene(platform, map = FIRST_MAP) {
   const stage = createStage(renderer, scene, { hemi, sun }, platform.createCanvas, platform.ground);
   stage.use(map);
   let { pads } = stage.map; // 石台的位置
-  // 宝箱单独一层：先把战场压暗，再画宝箱
-  const chestScene = new Scene();
-  const chestSun = new DirectionalLight(0xffeccc, 2.7);
-  chestSun.position.copy(SUN).multiplyScalar(14);
-  chestScene.add(new HemisphereLight(0xdce8ff, 0x7d8a58, 1.8), chestSun);
-  const chests = new Batch(buildChest(), 3, chestScene, false);
+  // 开宝箱时把战场压暗，卡牌画在上面
   const dimScene = new Scene();
   const dim = new MeshBasicMaterial({ color: 0x140c1e, transparent: true, opacity: 0, depthTest: false });
   dimScene.add(new Mesh(new PlaneGeometry(2, 2), dim));
@@ -100,11 +93,8 @@ export function createScene(platform, map = FIRST_MAP) {
 
   let size = { w: 1, h: 1, dpr: 1 };
   let sharp = 2; // 每个逻辑像素画几个真像素，手机吃力时会调低
-  let chestX = [];
-  let chestSize = 1;
   let clock = 0;
   let shake = 0;
-  let swap = 0; // 换一批宝箱时从 1 降到 0：转一圈、跳一下
   let frames = 0;
   const v = new Vector3();
   const m4 = new Matrix4();
@@ -116,11 +106,6 @@ export function createScene(platform, map = FIRST_MAP) {
     renderer.setPixelRatio(Math.min(next.dpr, platform.maxPixelRatio, sharp));
     renderer.setSize(next.w, next.h, false);
     fit(next, region);
-    // 宝箱对齐说明牌：同一高度和深度上，屏幕横坐标和世界横坐标是线性关系
-    const x0 = project(0, CHEST.y, CHEST.z).x;
-    const perUnit = project(1, CHEST.y, CHEST.z).x - x0;
-    chestX = region.chests.map((x) => (x - x0) / perUnit);
-    chestSize = size.w * CHEST.wide / perUnit;
   }
 
   // 界面的一层：一块画布贴在屏幕的某个矩形上。矩形用 0..1 的屏幕比例，左上角是原点
@@ -137,11 +122,11 @@ export function createScene(platform, map = FIRST_MAP) {
       changed() { map.needsUpdate = true; },
       show(on) { mesh.visible = on; },
       // grow：以 (px, py) 为中心缩放并淡入，弹出按钮用
-      place({ x, y, w, h }, grow = 1, px = 0, py = 0) {
+      place({ x, y, w, h }, grow = 1, px = 0, py = 0, alpha = grow) {
         const k = 0.6 + 0.4 * grow;
         mesh.position.set((px + (x + w / 2 - px) * k) * 2 - 1, 1 - (py + (y + h / 2 - py) * k) * 2, 0);
         mesh.scale.set(w * 2 * k, h * 2 * k, 1);
-        mesh.material.opacity = grow;
+        mesh.material.opacity = alpha;
       },
       dispose() { hudScene.remove(mesh); map.dispose(); mesh.geometry.dispose(); mesh.material.dispose(); },
     };
@@ -280,9 +265,9 @@ export function createScene(platform, map = FIRST_MAP) {
       if (u && (e.type === 'upgrade' || e.type === 'fuse')) u.morph = 1;
       if (e.type === 'fuse') shake = 0.4;
       if (e.type === 'leak') shake = 0.35;
+      if (e.type === 'comeback') shake = 0.6;
       if (e.type === 'dodge' || e.type === 'block') { const s = seen.get(e.id); if (s) s[e.type] = 1; }
       if (e.type === 'boss') shake = 0.6;
-      if (e.type === 'relicReroll') swap = 1;
       if (e.type === 'blast' && e.look === 'meteor') shake = Math.max(shake, 0.12);
     },
     // 换一局，map 是在哪张地图上打
@@ -301,14 +286,12 @@ export function createScene(platform, map = FIRST_MAP) {
     render(state, dt, focus, calm = dt) {
       clock += calm;
       shake = Math.max(0, shake - dt);
-      swap = Math.max(0, swap - dt * 2);
-      const batchList = [...Object.values(batches), frozen, chests, bubbles];
+      const batchList = [...Object.values(batches), frozen, bubbles];
       for (const b of batchList) b.begin();
       barCount = 0;
       stage.update(clock, state.towers, shake);
       syncUnits(state, dt, focus.pad, calm);
       syncEnemies(state, dt);
-      if (state.phase === 'relic') chestX.slice(0, state.relicOffer.length).forEach((x, i) => chests.push({ x, y: CHEST.y + Math.sin(clock * 2.6 + i) * 0.07 + Math.sin(swap * Math.PI) * 0.25, z: CHEST.z, scale: chestSize, turn: Math.sin(clock * 1.5 + i) * 0.18 + swap * swap * Math.PI * 2, time: clock }));
       for (const b of batchList) b.end();
       barBack.count = barFill.count = barCount;
       for (const m of [barBack, barFill]) { m.visible = barCount > 0; if (barCount) { flush(m.instanceMatrix, barCount); flush(m.instanceColor, barCount); } }
@@ -332,11 +315,9 @@ export function createScene(platform, map = FIRST_MAP) {
       renderer.render(scene, camera);
       if (state.phase === 'relic') {
         if (!platform.inline) { // 抖音不许用整屏的遮罩
-          dim.opacity = Math.min(0.55, dim.opacity + dt * 2.5);
+          dim.opacity = Math.min(0.68, dim.opacity + dt * 3);
           renderer.render(dimScene, hudCamera);
         }
-        renderer.clearDepth();
-        renderer.render(chestScene, camera);
       } else dim.opacity = 0;
       camera.position.x -= Math.sin(clock * 70) * shake * 0.05;
       renderer.clearDepth();

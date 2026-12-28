@@ -12,7 +12,7 @@ export const createLoading = ({ failed, retry }) => (platform, scene) => {
       const { k, H } = layers.setup(size, safe);
       box = { x: 110, y: H / 2 - 60, w: W - 220, h: 120 };
       layers.add('box', box);
-      return { left: 2, right: size.w - 2, top: safe.top + 60, bottom: size.h - safe.bottom - 60, chests: [0, 1, 2].map((i) => layers.toScreen(W / 2 + (i - 1) * 238)), k };
+      return { left: 2, right: size.w - 2, top: safe.top + 60, bottom: size.h - safe.bottom - 60, k };
     },
     dispose: () => layers.clear(),
     tips: () => [],

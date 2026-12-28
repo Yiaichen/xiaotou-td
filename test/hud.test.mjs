@@ -4,7 +4,8 @@ import { createHud, damageRows, short, wholePercent } from '../src/view/hud.js';
 import { createPlates } from '../src/view/podium.js';
 import { createGame } from '../src/core/game.js';
 import { MAPS, pointAt } from '../src/core/maps.js';
-import { RELICS, SPECIALS, TRAITS } from '../src/core/config.js';
+import { SPECIALS, TRAITS } from '../src/core/config.js';
+import { RELICS } from '../src/core/relics.js';
 import { GROW, HIDDEN_IDS, RARITY, SYNERGIES, UNITS, canPlace } from '../src/core/units.js';
 import { GROUPS, HIDDEN_NOTE, HOW, PAGES, membersOf } from '../src/view/help.js';
 import { fakeScreen } from './fake-screen.mjs';
@@ -160,44 +161,65 @@ test('下一个特殊关提前预告，点一下看特点和对策', () => {
     assert.ok(words.some((s) => s.startsWith('3 波 ')), words.join());
     assert.ok(area(t, game, 'special', 'play', NONE));
     assert.ok(t.draw(game, { focus: { ...NONE, special: true } }).some((o) => o.s === '第 3 波'));
-    for (const kind of ['pause', 'odds', 'pop', 'refresh']) assert.ok(area(t, game, kind, 'play', NONE), kind);
+    for (const kind of ['pause', 'odds', 'pop', 'refresh', 'chest']) assert.ok(area(t, game, kind, 'play', NONE), kind);
   }
 });
 
 const wide = (o) => [...o.s].reduce((n, c) => n + (c.charCodeAt(0) > 255 ? 1 : 0.6), 0) * o.size;
 
-test('加人口和刷新是塔卡上方的两个大按钮，不和塔卡、地图重叠', () => {
+test('加人口、刷新、买宝箱是塔卡上方的三个大按钮，不和塔卡、地图重叠', () => {
   for (const [w, h, right] of SCREENS) {
     const t = setup([w, h], right);
     const game = createGame(4, 'hard');
     t.draw(game);
-    const [pop, refresh, card] = ['pop', 'refresh', 'card'].map((kind) => area(t, game, kind, 'play', NONE));
-    for (const b of [pop, refresh]) {
+    const [pop, refresh, chest, card] = ['pop', 'refresh', 'chest', 'card'].map((kind) => area(t, game, kind, 'play', NONE));
+    for (const b of [pop, refresh, chest]) {
       assert.ok(b.b < card.t && b.t >= t.region.bottom, `${w}x${h} ${JSON.stringify(b)}`);
-      assert.ok(b.b - b.t >= 30 && b.r - b.l >= w * 0.44, `${w}x${h} 太小`);
+      assert.ok(b.b - b.t >= 30 && b.r - b.l >= w * 0.27, `${w}x${h} 太小`);
     }
-    assert.ok(pop.r < refresh.l && t.region.top < t.region.bottom - 180);
+    assert.ok(pop.r < refresh.l && refresh.r < chest.l && t.region.top < t.region.bottom - 180);
   }
 });
 
-test('两个按钮上的字和价签不挤在一起：四位数价格、首次免费、免费几次、已满', () => {
+test('三个按钮上的字都在框里，名字、人数和价签不挤在一起：四位数价格、首次免费、免费几次、已满、很贵的宝箱', () => {
   for (const [w, h, right] of SCREENS) {
     const t = setup([w, h], right);
     const game = createGame(1, 'hell');
-    const right0 = (o) => o.x + wide(o); // 左对齐的字，右边到哪
-    const left0 = (o) => (o.align === 'center' ? o.x - wide(o) / 2 : o.x - o.size) - 10; // 价签的左边
-    const check = (labels, tag) => {
+    const { state } = game;
+    const seen = {};
+    const check = () => {
       const words = t.draw(game).filter((o) => o.y * t.k > t.region.bottom);
-      const find = (s) => { const o = words.find((q) => q.s === s); assert.ok(o, s); return o; };
-      for (const s of labels) assert.ok(right0(find(s)) <= left0(find(tag)), `${w}x${h} ${s} 碰到 ${tag}`);
+      for (const o of words) seen[o.s] = o;
+      const box = (o) => { const n = wide(o); const l = o.align === 'center' ? o.x - n / 2 : o.align === 'right' ? o.x - n : o.x; return { l, r: l + n, t: o.y - o.size / 2, b: o.y + o.size / 2 }; };
+      for (const kind of ['pop', 'refresh', 'chest']) {
+        const a = area(t, game, kind, 'play', NONE);
+        const mine = words.filter((o) => { const b = box(o); const x = (b.l + b.r) / 2 * t.k; return x > a.l && x < a.r && o.y * t.k > a.t && o.y * t.k < a.b; }).map((o) => [o.s, box(o)]);
+        for (const [s, b] of mine) assert.ok(b.l * t.k >= a.l && b.r * t.k <= a.r && b.t * t.k >= a.t - 1 && b.b * t.k <= a.b + 1, `${w}x${h} ${s} 出框`);
+        mine.forEach(([s, p], i) => mine.slice(i + 1).forEach(([z, q]) => assert.ok(p.r <= q.l || q.r <= p.l || p.b <= q.t + 1 || q.b <= p.t + 1, `${w}x${h} ${s} 碰到 ${z}`)));
+      }
     };
-    check(['刷新塔卡'], '首次免费');
-    Object.assign(game.state, { popBought: 11, popCap: 46, gold: 0, refreshes: 12 });
-    check(['加人口', '已用 0/46'], '1200');
-    assert.equal(game.refreshPrice(), 1200);
-    game.state.freeRefreshes = 2;
-    check(['刷新塔卡'], '免费2次');
+    check();
+    Object.assign(state, { popBought: 11, popCap: 46, gold: 0, refreshes: 12, chestsBought: 7 });
+    check();
+    Object.assign(state, { freeRefreshes: 2, chestsBought: 9 });
+    check();
+    Object.assign(state, { popBought: 500, chestsBought: 13 });
+    check();
+    for (const s of ['加人口', '刷新塔卡', '买宝箱', '0/46', '首次免费', '500', '1200', '64000', '免费2次', '已满']) assert.ok(seen[s], `没画 ${s}`);
   }
+});
+
+test('买来的宝箱写明不能换，点那里没反应；卡照样能挑', () => {
+  const t = setup([390, 844], 234);
+  const game = createGame(4);
+  Object.assign(game.state, { gold: 500, wave: 1, waveTimer: 9 });
+  t.draw(game);
+  assert.ok(area(t, game, 'chest', 'play', NONE));
+  assert.ok(game.buyChest().ok);
+  const words = t.draw(game).map((o) => o.s);
+  assert.ok(words.includes('买来的不能换') && !words.includes('换一批') && !words.includes('已经换过了'));
+  for (const kind of ['reroll', 'chest']) assert.equal(area(t, game, kind, 'play', NONE), null, kind);
+  assert.ok(area(t, game, 'relic', 'play', NONE));
 });
 
 test('玩法说明：四页都放得下、不出框、不压到返回；羁绊能点开看每一个', () => {
@@ -218,7 +240,12 @@ test('玩法说明：四页都放得下、不出框、不压到返回；羁绊�
     };
     const how = page(t, game, { page: 'play', tag: 'thief', from: 'menu' });
     fits(how, '怎么玩');
-    for (const o of HOW) assert.ok(how.some((q) => q.s === o.title), o.title);
+    const heads = HOW.map((o) => how.findIndex((q) => q.s === o.title));
+    heads.forEach((from, i) => {
+      assert.ok(from >= 0, HOW[i].title);
+      const lines = how.slice(from + 1, heads[i + 1] ?? how.length).filter((q) => q.s.length > 1 && HOW[i].text.replace(/ /g, '').includes(q.s.replace(/ /g, ''))).length;
+      assert.ok(lines >= 1 && lines <= 2, `${HOW[i].title}写了 ${lines} 行，框里只放得下两行`);
+    });
     assert.ok(!how.some((o) => /^[，。、；：]/.test(o.s)), '标点不放在行首');
     for (const tag of Object.keys(SYNERGIES)) {
       const words = page(t, game, { page: 'synergy', tag, from: 'menu' });
@@ -433,17 +460,20 @@ test('倍速按钮写着现在的倍数，和暂停、羁绊、特殊关预告�
   }
 });
 
-test('开宝箱：换一批按钮在三个宝箱下面，不和宝箱、底栏重叠；换过以后点不了', () => {
+test('开宝箱：三张卡各写着名字、质量和效果，换一批按钮在卡下面，不和底栏重叠；换过以后点不了', () => {
   for (const [w, h, right] of SCREENS) {
     const t = setup([w, h], right);
     const game = createGame(4);
     Object.assign(game.state, { wave: 3, waveTimer: 0 });
     game.update(0.05);
     game.state.relicOffer = ['purse', 'finisher', 'rich'];
-    const words = t.draw(game).map((o) => o.s);
-    for (const s of ['选一个宝箱', '换一批', '免费', '金币袋', '220 金币']) assert.ok(words.includes(s), `${w}x${h} ${s}`);
-    const [chests, again, pop] = ['relic', 'reroll'].map((kind) => area(t, game, kind, 'play', NONE)).concat({ t: t.region.bottom });
-    assert.ok(again.t > chests.b && again.b < pop.t && again.l > 0 && again.r < w, `${w}x${h} ${JSON.stringify([chests, again, pop])}`);
+    const out = t.draw(game);
+    const words = out.map((o) => o.s);
+    for (const s of ['宝箱三选一', '换一批', '免费', '金币袋', '220 金币', '普通', '乘胜追击', '精良', '财大气粗', '稀有']) assert.ok(words.includes(s), `${w}x${h} ${s}`);
+    const [cards, again, pop] = ['relic', 'reroll'].map((kind) => area(t, game, kind, 'play', NONE)).concat({ t: t.region.bottom });
+    assert.ok(again.t > cards.b && again.b < pop.t && again.l > 0 && again.r < w, `${w}x${h} ${JSON.stringify([cards, again, pop])}`);
+    assert.ok(cards.l >= 0 && cards.r <= w && cards.t > out.find((o) => o.s === '宝箱三选一').y * t.k, '标题在卡上面');
+    assert.ok(cards.b - cards.t > (cards.r - cards.l) / 3 * 1.5, `${w}x${h} 卡太矮了`);
     assert.ok(again.b - again.t >= 32, `${w}x${h} 太小`);
     assert.ok(game.rerollRelics().ok);
     const after = t.draw(game).map((o) => o.s);
@@ -451,6 +481,26 @@ test('开宝箱：换一批按钮在三个宝箱下面，不和宝箱、底栏�
     assert.equal(area(t, game, 'reroll', 'play', NONE), null);
     assert.ok(area(t, game, 'relic', 'play', NONE));
   }
+});
+
+test('开宝箱：卡从背面一张张翻开，没翻完点不了；暂停时收起来；质量写对，专属卡写明是谁的', () => {
+  const t = setup([390, 844], 234);
+  const game = createGame(4);
+  Object.assign(game.state, { phase: 'relic', relicOffer: ['power', 'might', 'honorAtk'], relicRerolls: 1 });
+  const names = ['神兵利器', '力拔山河', '名震江湖'];
+  const at = (offered) => { const words = t.draw(game, { offered, clock: offered }).map((o) => o.s); return names.filter((n) => words.includes(n)); };
+  assert.deepEqual(at(0), [], '先是背面');
+  assert.equal(area(t, game, 'relic', 'play', NONE), null, '还没翻开，点了不算');
+  assert.equal(area(t, game, 'reroll', 'play', NONE), null);
+  assert.deepEqual(at(0.45), ['神兵利器'], '先翻左边那张');
+  assert.deepEqual(at(3), names.slice(1), '画过的不重画');
+  assert.ok(area(t, game, 'relic', 'play', NONE) && area(t, game, 'reroll', 'play', NONE));
+  t.draw(game, { screen: 'pause' });
+  const words = t.draw(game).map((o) => o.s);
+  for (const s of [...names, '史诗', '传说', '盗亦有道专属']) assert.ok(words.includes(s), s);
+  game.pickRelic(1);
+  for (const past of [0.1, 0.3, 1]) t.draw(game, { taken: { index: 1, past } }); // 飞走的过程不出错
+  assert.ok(!t.draw(game).some((o) => names.includes(o.s)));
 });
 
 test('宝箱送的免费刷新，按钮上写还剩几次', () => {
@@ -922,7 +972,7 @@ test('冲关：暂停画面多一个按钮，几个按钮不重叠；冲关画�
       rows.forEach((o, i) => { if (i) assert.ok(o.y - rows[i - 1].y >= (o.size + rows[i - 1].size) / 2, `${rows[i - 1].s} 和 ${o.s} 叠了`); });
     }
     assert.ok(area(t, game, 'halt', 'rush', NONE));
-    for (const kind of ['pause', 'speed', 'pop', 'refresh', 'card', 'pad']) assert.equal(area(t, game, kind, 'rush', NONE), null, `${kind} 冲关时点不到`);
+    for (const kind of ['pause', 'speed', 'pop', 'refresh', 'chest', 'card', 'pad']) assert.equal(area(t, game, kind, 'rush', NONE), null, `${kind} 冲关时点不到`);
     Object.assign(game.state, { phase: 'lost', wave: 177 });
     const records = { hell: { ...RECORD, wave: 177 } };
     const end = (ui) => t.draw(game, { records, ...ui });

@@ -78,13 +78,14 @@ AppSecret 和代码上传密钥不要放进这个目录，也不要写进代码�
 | 单位的价格、伤害、攻速、射程、技能数值，羁绊加成 | `src/core/units.js` |
 | 技能怎么生效 | `src/core/skills.js` |
 | 隐藏卡的配方、数值和成长（`GROW`） | `src/core/units.js` |
-| 难度（`MODES`）、特殊怪（`SPECIALS`）、无尽模式每波特性（`TRAITS`）和第 50 波以后的波次（`waveBeyond`）、人口、刷新价、移动单位的间隔（`moveEvery`）、金币、怪物血量、波次、宝箱、出卡概率 | `src/core/config.js` |
+| 难度（`MODES`）、特殊怪（`SPECIALS`）、无尽模式每波特性（`TRAITS`）和第 50 波以后的波次（`waveBeyond`）、人口、刷新价、移动单位的间隔（`moveEvery`）、金币、怪物血量、波次、出卡概率、买宝箱的价格（`chestPrice`） | `src/core/config.js` |
+| 宝箱效果卡的质量、概率（`QUALITIES`）、说明和数值 | `src/core/relics.js` |
 | 地图的路线、石台、宝库、名字、怪物生命倍数 | `src/core/maps.js` |
 | 地图的画面 | 地面 `src/view/models/ground.js`，景物和灯光 `src/view/models/scenery.js`，传送门、宝库、石台 `src/view/models/world.js` |
 | 单位、怪物的模型 | `src/view/models/` |
 | 攻击和技能特效 | `src/view/fx.js`，隐藏卡的在 `src/view/fx-hidden.js` |
 | 抖音信息流里的画面和玩法 | `src/scenes/feed.js` |
-| 界面 | `src/view/hud.js`，榜单里一行的样子在 `src/view/ranklist.js`，全服榜前三名的底纹、奖牌和流光在 `src/view/podium.js` |
+| 界面 | `src/view/hud.js`，榜单里一行的样子在 `src/view/ranklist.js`，全服榜前三名的底纹、奖牌和流光在 `src/view/podium.js`，宝箱的卡牌在 `src/view/relic-cards.js`，卡上的图案在 `src/view/relic-art.js` |
 | 结算称号的名字、金币门槛和颜色（`TITLES`） | `src/core/config.js` |
 | 玩法说明里的文字 | `src/view/help.js` |
 | 微信好友榜 | `src/platform/wechat-friends.js` |

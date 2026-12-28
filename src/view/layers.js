@@ -26,6 +26,13 @@ export function createLayers(platform, scene) {
     l.box = { ...l.box, l: x, t: y };
     put(name, ...grow);
   }
+  // 以 (x, y) 为中心：横着压扁到 wide 倍，整体放大 size 倍，往下挪 down，淡到 alpha。翻牌用
+  function pose(name, { x, y, wide = 1, size = 1, down = 0, alpha = 1 }) {
+    const { box, view } = list[name];
+    const [w, h] = [full.w * dots, full.h * dots];
+    const [cx, cy] = [(x + off) / full.w, y / full.h];
+    view.place({ x: cx + (box.l / w - cx) * wide * size, y: cy + (box.t / h - cy) * size + down / full.h, w: box.w / w * wide * size, h: box.h / h * size }, 1, 0, 0, alpha);
+  }
   function clear() { for (const l of Object.values(list)) { l.view.dispose(); platform.freeCanvas?.(l.g.canvas); } list = {}; }
   const toDesign = (p) => ({ x: p.x / k - off, y: p.y / k });
 
@@ -60,7 +67,7 @@ export function createLayers(platform, scene) {
       fn(g);
       l.view.changed();
     },
-    put, move, clear, toDesign,
+    put, move, pose, clear, toDesign,
     sharp: () => dots,
     keyOf: (name) => list[name].key,
     rectOf: (name) => list[name].rect,

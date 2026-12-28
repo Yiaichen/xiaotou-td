@@ -10,9 +10,9 @@ const all = await surveys({
   ...Object.fromEntries(BUYERS.map((bot) => [bot, { bot, games: 40 }])),
   whiteOnly: { bot: 'whiteOnly', games: 40 },
   random: { bot: 'random', games: 40 },
-  hard: { bot: 'saints', games: 40, mode: 'hard' },
+  hard: { bot: 'saints', games: 100, mode: 'hard' }, // 这两项要比中位数，40 局不够稳
   hardWhite: { bot: 'whiteOnly', games: 15, mode: 'hard' },
-  hell: { bot: 'saints', games: 40, mode: 'hell' },
+  hell: { bot: 'saints', games: 100, mode: 'hell' },
   ...Object.fromEntries(OTHERS.flatMap((map) => [[map, { bot: 'saints', games: 40, map }], [`${map} hard`, { bot: 'saints', games: 15, mode: 'hard', map }]])),
 });
 
